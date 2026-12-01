@@ -92,6 +92,21 @@ class Startup(TmuxCase):
         self.assertIn('  "policy": "deny",', lines)
         self.assertIn('  "keep": true', lines)
 
+    def test_json_pretty_rejects_nan_and_keeps_buffer(self):
+        self.file("nan.json", '{"mean": NaN}\n')
+        self.command("edit nan.json")
+        self.command("JsonPretty")
+        self.assertEqual(['{"mean": NaN}'], self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+        self.assertFalse(self.lua("return vim.bo.modified"))
+        self.assertIn("Invalid JSON value NaN", self.lua(
+            "return vim.api.nvim_exec2('messages', {output=true}).output"))
+        self.file("fin.json", '{"mean": 0.25, "s": "NaN"}\n')
+        self.command("edit fin.json")
+        self.command("JsonPretty")
+        lines = self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+        self.assertIn('  "mean": 0.25,', lines)
+        self.assertIn('  "s": "NaN"', lines)
+
     def test_header_detection_and_external_file_reload_use_real_autocmds(self):
         self.file("header.h", "int value;\n")
         self.command("edit header.h")

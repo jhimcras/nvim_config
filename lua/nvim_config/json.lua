@@ -35,12 +35,40 @@ local function find_duplicate_key(text)
     end
 end
 
+-- First non-standard numeric literal (NaN/Infinity) outside strings, or nil.
+-- jq silently turns these into null or a huge number.
+local function find_nonstandard_number(text)
+    local pos = 1
+    while true do
+        local i = text:find('["%a]', pos)
+        if not i then return end
+        if text:sub(i, i) == '"' then
+            local j = i
+            repeat
+                j = text:find('["\\]', j + 1)
+                if not j then return end
+                if text:sub(j, j) == '\\' then j = j + 1 end
+            until text:sub(j, j) == '"'
+            pos = j + 1
+        else
+            local word = text:match('^%a+', i)
+            if word == 'NaN' or word == 'Infinity' then return word end
+            pos = i + #word
+        end
+    end
+end
+
 local function run_jq(args, line1, line2)
     local lines = vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false)
     local input = table.concat(lines, '\n')
     local dup = find_duplicate_key(input)
     if dup then
         vim.notify('Duplicate JSON key "' .. dup .. '": buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
+    local bad = find_nonstandard_number(input)
+    if bad then
+        vim.notify('Invalid JSON value ' .. bad .. ': buffer left unchanged', vim.log.levels.WARN)
         return
     end
     local out = vim.fn.systemlist(args, input)
