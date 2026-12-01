@@ -200,9 +200,11 @@ local function ensure_keymaps(buf)
             local st = search_state[win]
             local before = vim.fn.winsaveview()
             resolving_search = true
-            if st and st.anchor then
-                -- Restore the true match so native n/N continues from it (guarded:
-                -- this fires CursorMoved).
+            local cur = vim.api.nvim_win_get_cursor(win)
+            if st and st.anchor and st.anchor[1] == cur[1] then
+                -- Cursor still on the match line: restore the true column so native
+                -- n/N continues from it. After moving elsewhere, search from there.
+                -- (guarded: this fires CursorMoved)
                 pcall(vim.api.nvim_win_set_cursor, win, st.anchor)
             end
             local ok, err = pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. cmd)
@@ -355,6 +357,27 @@ function M.setup()
                     resolve_match(win, vim.api.nvim_win_get_cursor(win))
                 end
             end)
+        end,
+    })
+
+    -- A split copies window options from the READ window; undo them in a new
+    -- window that is not itself in READ mode.
+    vim.api.nvim_create_autocmd('WinNew', {
+        group = group,
+        callback = function()
+            local win = vim.api.nvim_get_current_win()
+            if M.is_active(win) then
+                return
+            end
+            local src = vim.fn.win_getid(vim.fn.winnr('#'))
+            local st = win_state[src]
+            if not st then
+                return
+            end
+            vim.wo[win].cursorline = st.saved_cursorline
+            vim.wo[win].relativenumber = st.saved_relativenumber
+            vim.wo[win].scrolloff = st.saved_scrolloff
+            vim.wo[win].concealcursor = st.saved_concealcursor or ''
         end,
     })
 

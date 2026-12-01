@@ -93,3 +93,52 @@ class ReadModeSearchEnd(TmuxCase):
         self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
         # E385 is the expected error; keep teardown's v:errmsg check clean.
         self.lua("vim.v.errmsg = '' return true")
+
+
+class ReadModeRepeatAndSplit(TmuxCase):
+    def enter_read(self):
+        self.keys("Space", "r")
+        self.wait_lua("return vim.w.read_mode_active == true", True)
+
+    def test_n_after_moving_searches_from_current_line(self):
+        lines = ["x"] * 85
+        lines[9] = lines[29] = lines[74] = "NEEDLE"
+        self.file("note.txt", "\n".join(lines) + "\n")
+        self.command("edit note.txt")
+        self.enter_read()
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "NEEDLE")
+        self.keys("Enter")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 10)
+        self.keys("6", "0", "G")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 60)
+        self.keys("n")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 75)
+        self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
+
+    def test_n_advances_within_same_line(self):
+        self.file("note.txt", "NEEDLE a NEEDLE b NEEDLE\nend\n")
+        self.command("edit note.txt")
+        self.enter_read()
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "NEEDLE")
+        self.keys("Enter")
+        self.wait_lua("return vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, 0, -1, {})[1][3]", 9)
+        self.keys("n")
+        self.wait_lua("return vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, 0, -1, {})[1][3]", 18)
+
+    def test_split_from_read_window_gets_normal_options(self):
+        self.file("note.txt", "a\nb\nc\n")
+        self.file("side.txt", "1\n2\n3\n")
+        self.command("edit note.txt")
+        self.command("set number relativenumber")
+        self.enter_read()
+        self.command("rightbelow vsplit side.txt")
+        self.assertFalse(self.lua("return vim.w.read_mode_active == true"))
+        self.assertTrue(self.lua("return vim.wo.relativenumber"))
+        self.assertTrue(self.lua("return vim.bo.modifiable"))
+        self.command("wincmd p")
+        self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
+        self.assertFalse(self.lua("return vim.wo.relativenumber"))
