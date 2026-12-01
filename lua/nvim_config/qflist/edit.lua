@@ -153,27 +153,23 @@ function M.setup()
                 local winfo = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
                 local is_loclist = winfo.loclist == 1
                 local cur = vim.fn.line('.')
-                local pat = '\\v' .. word
-                -- First non-matching item at or after the cursor
-                local new_idx, target_new_idx = 0, nil
-                local items = is_loclist and vim.fn.getloclist(0) or vim.fn.getqflist()
-                for i, item in ipairs(items) do
-                    local text = item.text or ''
-                    local fname = item.bufnr and vim.fn.bufname(item.bufnr) or ''
-                    local matches = vim.fn.match(text, pat) >= 0 or vim.fn.match(fname, pat) >= 0
-                    if not matches then
-                        new_idx = new_idx + 1
-                        if i >= cur and target_new_idx == nil then
-                            target_new_idx = new_idx
-                        end
+                local re = vim.regex('\\v' .. word)
+                -- Fetching items as Lua dicts costs more than the filter itself, so
+                -- count the surviving items above the cursor from the list buffer's
+                -- "name|lnum col| text" lines instead.
+                local kept_above = 0
+                for _, line in ipairs(api.nvim_buf_get_lines(0, 0, cur - 1, false)) do
+                    local fname, text = line:match('^([^|]*)|[^|]*|(.*)$')
+                    if not (re:match_str(text or line) or (fname and re:match_str(fname))) then
+                        kept_above = kept_above + 1
                     end
                 end
-                target_new_idx = target_new_idx or new_idx  -- fallback: last non-matching
                 local cmd = is_loclist and 'Lfilter!' or 'Cfilter!'
                 vim.cmd(cmd .. ' /\\v' .. word .. '/')
-                if target_new_idx > 0 then
-                    local new_items = is_loclist and vim.fn.getloclist(0) or vim.fn.getqflist()
-                    vim.api.nvim_win_set_cursor(0, { math.min(target_new_idx, #new_items), 0 })
+                local what = { id = 0, size = 0 }
+                local size = (is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)).size
+                if size > 0 then
+                    api.nvim_win_set_cursor(0, { math.min(kept_above + 1, size), 0 })
                 end
             end
             vim.keymap.set('n', 'diw', filter_cword, { buffer = true, silent = true })

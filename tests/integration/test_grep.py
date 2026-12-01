@@ -156,6 +156,26 @@ class Grep(TmuxCase):
             "local l={}; for _, i in ipairs(vim.fn.getloclist(0)) do l[#l+1]=i.lnum end; table.sort(l); return l"))
         self.assert_no_errors()
 
+    def test_diw_on_100k_results_keeps_remaining_and_cursor_target(self):
+        self.file("main.txt", "".join(
+            f"fbneedle {'keepmark' if n % 100 == 2 else 'dropmark'} row{n:06}\n"
+            for n in range(1, 100001)))
+        self.command("Grep fbneedle")
+        self.wait_lua("return vim.bo.buftype", "quickfix")
+        self.wait_lua("return vim.w.grep_status", "done")
+        self.wait_lua("return vim.fn.getloclist(0, {size=0}).size", 100000)
+        self.keys("s", "n")
+        self.wait_lua("return vim.w.sort_order", "asc")
+        self.keys("g", "g", "0")
+        self.keys("/", "d", "r", "o", "p", "m", "a", "r", "k", "Enter")
+        self.keys("d", "i", "w")
+        self.wait_lua("return vim.fn.getloclist(0, {size=0}).size", 1000)
+        self.assertEqual(1, self.lua("return vim.api.nvim_win_get_cursor(0)[1]"))
+        self.keys("g", "g", "Enter")
+        self.wait_lua("return vim.fn.expand('%:t')", "main.txt")
+        self.assertEqual(2, self.lua("return vim.api.nvim_win_get_cursor(0)[1]"))
+        self.assert_no_errors()
+
     def test_noncapturing_group_pattern_searches_without_error(self):
         self.file("main.txt", "alpha\nbeta\nalpha second\n")
         for pat in ("(?:alpha)", "(alpha)"):
