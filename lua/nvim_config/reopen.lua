@@ -50,6 +50,7 @@ local function win_state(win)
     state.lcd = api.nvim_win_call(win, function()
         return vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
     end)
+    state.diff = vim.wo[win].diff or nil
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
         -- filewinid ~= 0 marks a location list, owned by an origin window.
@@ -90,11 +91,14 @@ local function snapshot(tab)
     for _, win in ipairs(collect_leaves(tree, {})) do
         states[win] = win_state(win)
     end
+    local nr = api.nvim_tabpage_get_number(tab)
     return {
         tree   = tree,
         states = states,
-        index  = api.nvim_tabpage_get_number(tab),
+        index  = nr,
         cur    = api.nvim_tabpage_get_win(tab),
+        -- Tab-local directory (:tcd); a window-local :lcd is kept per window.
+        tcd    = vim.fn.haslocaldir(-1, nr) == 1 and vim.fn.getcwd(-1, nr) or nil,
     }
 end
 
@@ -113,6 +117,7 @@ local function without_lists(snap)
         tree   = tree,
         states = states,
         index  = snap.index,
+        tcd    = snap.tcd,
         cur    = states[snap.cur] and snap.cur or leaves[1],
     }
 end
@@ -246,6 +251,10 @@ local function on_win_closed(ev)
         local list = vim.fn.getloclist(win, { all = 1 })
         if list.size > 0 then state.loclist = list end
     end
+    state.diff_peers = {}
+    for w, st in pairs(snap.states) do
+        if st.diff and w ~= win then state.diff_peers[#state.diff_peers + 1] = w end
+    end
     push({
         kind  = 'win',
         tab   = tab,
@@ -322,6 +331,22 @@ local function restore_loclist(state, prev)
     return true
 end
 
+-- A split inherits the origin's location list; give `win` its own (or none).
+local function restore_own_loclist(win, state)
+    if state.loclist then
+        vim.fn.setloclist(win, {}, ' ', { items = state.loclist.items, title = state.loclist.title })
+        vim.fn.setloclist(win, {}, 'a', { idx = state.loclist.idx })
+    else
+        vim.fn.setloclist(win, {}, 'f')
+    end
+end
+
+local function diffthis(win)
+    if api.nvim_win_is_valid(win) then
+        pcall(api.nvim_win_call, win, function() vim.cmd('diffthis') end)
+    end
+end
+
 local function pick_anchor(place, tab)
     if place then
         for _, win in ipairs(place.anchors) do
@@ -386,10 +411,11 @@ local function restore_win(entry)
         pcall(vim.cmd, 'close')
         return false
     end
-    if state.loclist then
-        -- A split inherits the anchor's list; give the window its own back.
-        vim.fn.setloclist(win, {}, ' ', { items = state.loclist.items, title = state.loclist.title })
-        vim.fn.setloclist(win, {}, 'a', { idx = state.loclist.idx })
+    restore_own_loclist(win, state)
+    if state.diff then
+        -- Closing one side switched diff off in the survivors too.
+        for _, peer in ipairs(state.diff_peers or {}) do diffthis(peer) end
+        diffthis(win)
     end
     apply_view(win, state)
     api.nvim_set_current_win(win)
@@ -422,6 +448,10 @@ local function restore_tab(entry)
     local target = math.max(1, math.min(snap.index, vim.fn.tabpagenr('$')))
     pcall(vim.cmd, 'tabmove ' .. (target - 1))
 
+    if snap.tcd and vim.fn.isdirectory(snap.tcd) == 1 then
+        pcall(vim.cmd, 'tcd ' .. vim.fn.fnameescape(snap.tcd))
+    end
+
     local mapping = {}
     local ok, err = pcall(build, snap.tree, api.nvim_get_current_win(), mapping)
     if not ok then
@@ -442,7 +472,14 @@ local function restore_tab(entry)
     local restored = 0
     for old, win in pairs(mapping) do
         local state = snap.states[old]
-        if state and fill_buffer(win, state) then restored = restored + 1 end
+        if state and fill_buffer(win, state) then
+            restored = restored + 1
+            restore_own_loclist(win, state)
+        end
+    end
+    for old, win in pairs(mapping) do
+        local state = snap.states[old]
+        if state and state.diff then diffthis(win) end
     end
     if restored == 0 then
         pcall(vim.cmd, 'tabclose')
