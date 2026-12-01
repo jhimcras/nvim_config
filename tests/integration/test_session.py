@@ -127,3 +127,30 @@ class Session(TmuxCase):
         # The quit-guard feature intentionally exits its Neovim instance.
         if self.socket.exists():
             super().tearDown()
+
+    def _sessions(self):
+        return sorted(p.name for p in (self.directory / "data/nvim/sessions").iterdir())
+
+    def test_percent_in_session_name_is_literal_and_restores(self):
+        self.file("report.txt", "one\n")
+        self.command("edit report.txt")
+        for name in ("weekly", "budget%2026"):
+            self.command(f"SaveSession {name}")
+            self.wait_lua("return vim.fn.fnamemodify(vim.v.this_session, ':t')", name)
+            files = self._sessions()
+            self.assertIn(name, files)
+            self.assertIn(f"{name}.qfwins.lua", files)
+            self.assertNotIn("budgetreport.txt2026", files)
+            self.command("CloseSession")
+            self.wait_lua("return vim.v.this_session", "")
+            self.command(f"lua require('nvim_config.session').OpenSession('{name}')")
+            self.wait_lua("return vim.fn.fnamemodify(vim.v.this_session, ':t')", name)
+            self.wait_lua("return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ':t')", "report.txt")
+
+    def test_lua_suffix_session_is_completed_and_sidecars_are_not(self):
+        self.command("SaveSession draft.lua")
+        self.command("SaveSession draft.txt")
+        self.wait_lua("return vim.fn.filereadable(vim.fn.stdpath('data') .. '/sessions/draft.lua')", 1)
+        for cmd in ("SaveSession", "RemoveSession"):
+            got = self.lua(f"return vim.fn.getcompletion('{cmd} draft', 'cmdline')")
+            self.assertEqual(["draft.lua", "draft.txt"], sorted(got))

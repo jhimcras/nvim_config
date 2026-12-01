@@ -17,7 +17,7 @@ end
 
 local function save_session(path)
     lists.save(path)
-    vim.cmd('mksession! ' .. path)
+    vim.cmd('mksession! ' .. vim.fn.fnameescape(path))
 end
 
 local function auto_save()
@@ -53,7 +53,7 @@ function M.OpenSession(session)
     terminate_all_processes(processes)
     vim.cmd('%bwipeout!')
     local sess_path = string.format('%s/sessions/%s', vim.fn.stdpath('data'), session)
-    vim.cmd.source(sess_path)
+    vim.cmd.source(vim.fn.fnameescape(sess_path))
     lists.restore(sess_path)
     -- mksession doesn't restore cmdheight; reset it so windows get the rows back.
     vim.o.cmdheight = 1
@@ -153,7 +153,8 @@ local function is_session_file(name)
     return not (
         name:match('%.qf%.') or
         name:match('%.loc%.') or
-        name:match('%.lua$')
+        name:match('%.qfwins%.lua$') or
+        name:match('%.launcher%.%d+%.lua$')
     )
 end
 

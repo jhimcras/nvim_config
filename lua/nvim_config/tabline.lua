@@ -253,7 +253,7 @@ local function render()
             s[#s+1] = ' %#MoreMsg#>'
         end
     end
-    s[#s+1] = '%#MoreMsg#%=%#MoreMsg# ' .. session_text .. ' '
+    s[#s+1] = '%#MoreMsg#%=%#MoreMsg# ' .. session_text:gsub('%%', '%%%%') .. ' '
 
     if ime_text ~= '' then
         local hl = (ime_text == '한') and 'TabLineImeHangul' or 'TabLineImeEng'
