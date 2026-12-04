@@ -32,6 +32,28 @@ class Windows(TmuxCase):
         self.keys("C-^")
         self.wait_lua("return vim.fn.expand('%:t')", "first.txt")
 
+    def test_reopen_restores_the_window_jumplist(self):
+        for name in ("main", "first", "second"):
+            self.file(f"{name}.txt", "".join(f"{name} {i}\n" for i in range(1, 13)))
+        self.command("edit")
+        self.command("rightbelow vsplit first.txt")
+        self.command("clearjumps")
+        self.keys("4", "j")
+        self.wait_lua("return vim.fn.line('.')", 5)
+        self.command("edit second.txt")
+        self.command("close")
+        self.command("Reopen")
+
+        self.assertEqual("second.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.assertEqual([["first.txt", 5]], self.lua(
+            "return vim.tbl_map(function(j) return {vim.fn.fnamemodify(vim.fn.bufname(j.bufnr), ':t'), j.lnum} end, "
+            "vim.fn.getjumplist()[1])"))
+        win = self.lua("return vim.api.nvim_get_current_win()")
+        self.keys("C-o")
+        self.wait_lua("return vim.fn.expand('%:t')", "first.txt")
+        self.assertEqual([win, 5], self.lua(
+            "return {vim.api.nvim_get_current_win(), vim.fn.line('.')}"))
+
     def test_reopen_restores_the_window_local_argument_list(self):
         self.file("wrong.txt", "wrong\n")
         self.file("first.txt", "first\n")

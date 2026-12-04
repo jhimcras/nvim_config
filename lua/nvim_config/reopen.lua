@@ -51,6 +51,7 @@ local function win_state(win)
         -- Window-local directory (:lcd) decides how relative paths resolve.
         state.lcd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
         state.altbuf = vim.fn.bufnr('#')
+        state.jumps = vim.fn.getjumplist()[1]
         state.arglist = vim.fn.arglistid()
         if state.arglist ~= 0 then
             state.args = vim.fn.argv()
@@ -320,12 +321,39 @@ local function restore_args(state)
     end
 end
 
+-- A split copies the anchor's jumplist; rebuild the closed window's own with m'.
+-- Only loaded buffers are revisited, silently and keeping '#'; leaving the restored
+-- buffer must not unload or wipe it. The position in the list is not restored.
+local function restore_jumps(state)
+    local cur = api.nvim_get_current_buf()
+    local cursor = api.nvim_win_get_cursor(0)
+    local can_leave = vim.bo[cur].buftype == '' and vim.bo[cur].bufhidden == ''
+    local function enter(buf)
+        if api.nvim_get_current_buf() ~= buf then
+            vim.cmd('noautocmd keepjumps keepalt hide buffer ' .. buf)
+        end
+    end
+    vim.cmd('clearjumps')
+    for _, jump in ipairs(state.jumps) do
+        local buf = jump.bufnr
+        if buf == cur or (can_leave and api.nvim_buf_is_loaded(buf) and vim.bo[buf].bufhidden == '') then
+            enter(buf)
+            if pcall(api.nvim_win_set_cursor, 0, { jump.lnum, jump.col }) then
+                vim.cmd("normal! m'")
+            end
+        end
+    end
+    enter(cur)
+    api.nvim_win_set_cursor(0, cursor)
+end
+
 local function apply_view(win, state)
     api.nvim_win_call(win, function()
         if state.lcd and vim.fn.isdirectory(state.lcd) == 1 then
             pcall(vim.cmd, 'lcd ' .. vim.fn.fnameescape(state.lcd))
         end
         pcall(restore_args, state)
+        pcall(restore_jumps, state)
         if api.nvim_buf_is_valid(state.altbuf) then
             vim.fn.setreg('#', state.altbuf)
         end
