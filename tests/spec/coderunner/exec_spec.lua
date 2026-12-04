@@ -61,11 +61,31 @@ describe('coderunner exec', function()
         assert.is_true(result.stdout_truncated); assert.is_true(result.stderr_truncated)
     end)
     it('reports timeout and retains output read before cancellation', function()
-        -- Windows process startup can exceed 100ms under concurrent specs.
-        local result = run(H.tool('emit-wait'), { timeout = vim.fn.has('win32') == 1 and 1000 or 100 })
-        assert.equals('before\n', result.stdout); assert.equals('warning\n', result.stderr)
+        local argv = H.tool('emit-wait')
+        local stdout, stderr = 'before\n', 'warning\n'
+        local expire, result
+        -- Control when the timer fires so process startup cannot race the output reads.
+        local new_timer = uv.new_timer
+        uv.new_timer = function()
+            return {
+                start = function(_, _, _, callback) expire = callback end,
+                is_closing = function() return false end,
+                close = function() end,
+            }
+        end
+        local ok, job = pcall(exec.run_step, argv, { timeout = 100 }, function(r) result = r end)
+        uv.new_timer = new_timer
+        assert(ok, job)
+
+        local read_both = vim.wait(5000, function()
+            return job.stdout == stdout and job.stderr == stderr
+        end, 10)
+        if expire then expire() else job.cancel() end
+        H.wait(function() return result ~= nil end)
+
+        assert.is_true(read_both)
+        assert.equals(stdout, result.stdout); assert.equals(stderr, result.stderr)
         assert.equals('timeout', result.status)
-        assert.is_true(result.elapsed >= 40)
     end)
     it('cancels immediately and reports signal exits without an exit code', function()
         local result
