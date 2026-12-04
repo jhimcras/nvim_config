@@ -192,9 +192,12 @@ describe('tabline content cache', function()
 end)
 
 describe('tabline oil buffers', function()
+    local prjroot = require('nvim_config.prjroot')
+    local root_markers
     local tmp
 
     before_each(function()
+        root_markers = prjroot.general_root_markers
         vim.cmd('tabonly')
         tmp = vim.fn.resolve(vim.fn.tempname())
         vim.fn.mkdir(tmp .. '/otherrepo/.git', 'p')
@@ -205,6 +208,7 @@ describe('tabline oil buffers', function()
     end)
 
     after_each(function()
+        prjroot.general_root_markers = root_markers
         vim.cmd('silent! %bwipeout!')
         vim.fn.delete(tmp, 'rf')
     end)
@@ -216,6 +220,10 @@ describe('tabline oil buffers', function()
     end)
 
     it('does not show the cwd project for an oil directory outside any repo', function()
+        -- Keep project discovery inside this fixture even under an ancestor .git.
+        local marker = vim.fn.fnamemodify(tmp, ':t') .. '-project-root'
+        prjroot.general_root_markers = { marker }
+        vim.fn.mkdir(tmp .. '/cwdrepo/' .. marker, 'p')
         vim.fn.mkdir(tmp .. '/cwdrepo/inner', 'p')
         vim.fn.mkdir(tmp .. '/plain', 'p')
         vim.cmd.cd(tmp .. '/cwdrepo/inner')
