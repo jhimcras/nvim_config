@@ -75,14 +75,23 @@ class Startup(TmuxCase):
         self.assertEqual(True, self.lua("return vim.bo.modified"))
         self.assertIn("UNSAVED_NOTE", self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
 
+    def test_json_pretty_formats_array_records(self):
+        self.file("records.json", r'[{"id":0,"name":"NaN \"quoted\""},{"id":1,"name":"last"}]' + "\n")
+        self.command("edit records.json")
+        self.command("JsonPretty")
+        lines = self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+        self.assertEqual(10, len(lines))
+        self.assertEqual(['    "id": 0,', r'    "name": "NaN \"quoted\""'], lines[2:4])
+        self.assertEqual(['    "id": 1,', '    "name": "last"'], lines[6:8])
+
     def test_json_pretty_reports_duplicate_key_and_keeps_buffer(self):
-        dup = '{"policy":"deny","nested":{"a":1},"policy":"allow","keep":true}'
+        dup = r'{"policy":"deny","nested":{"a":1},"p\u006flicy":"allow","keep":true}'
         self.file("dup.json", dup + "\n")
         self.command("edit dup.json")
         self.command("JsonPretty")
         self.assertEqual([dup], self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
         self.assertFalse(self.lua("return vim.bo.modified"))
-        self.assertIn("Duplicate JSON key", self.lua(
+        self.assertIn('Duplicate JSON key "policy"', self.lua(
             "return vim.api.nvim_exec2('messages', {output=true}).output"))
         self.file("uniq.json", '{"policy":"deny","nested":{"a":1},"b":{"a":2},"keep":true}\n')
         self.command("edit uniq.json")

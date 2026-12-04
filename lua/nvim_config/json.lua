@@ -2,71 +2,67 @@ local M = {}
 
 local ut = require('nvim_config.util.map')
 
--- First duplicated object key in the JSON text, or nil.
-local function find_duplicate_key(text)
+local byte = string.byte
+local quote, escape = byte('"'), byte('\\')
+local object_open, object_close = byte('{'), byte('}')
+local array_open, array_close = byte('['), byte(']')
+local upper_a, upper_z = byte('A'), byte('Z')
+local lower_a, lower_z = byte('a'), byte('z')
+
+-- Find the first duplicate object key and non-standard number before jq can
+-- drop or coerce them. Leave syntax errors to jq.
+local function check_json(text)
     local stack = {}
     local pos = 1
-    while true do
-        local i = text:find('["{}%[%]]', pos)
-        if not i then return end
-        local c = text:sub(i, i)
-        local top = stack[#stack]
-        if c == '"' then
-            local j = i
-            repeat
-                j = text:find('["\\]', j + 1)
-                if not j then return end
-                if text:sub(j, j) == '\\' then j = j + 1 end
-            until text:sub(j, j) == '"'
-            -- A string right after '{' or ',' inside an object is a key.
-            if top and top.obj and text:sub(math.max(1, i - 200), i - 1):find('[{,]%s*$') then
-                local ok, key = pcall(vim.json.decode, text:sub(i, j))
-                key = ok and key or text:sub(i, j)
-                if top.keys[key] then return key end
-                top.keys[key] = true
+    local bad
+    while pos <= #text do
+        local token = byte(text, pos)
+        if token == quote then
+            local first = pos
+            local escaped = false
+            pos = pos + 1
+            while pos <= #text and byte(text, pos) ~= quote do
+                if byte(text, pos) == escape then
+                    escaped = true
+                    pos = pos + 1
+                end
+                pos = pos + 1
             end
-            pos = j + 1
-        else
-            if c == '{' then stack[#stack+1] = { obj = true, keys = {} }
-            elseif c == '[' then stack[#stack+1] = {}
-            else stack[#stack] = nil end
-            pos = i + 1
+            if pos > #text then break end
+            local keys = stack[#stack]
+            if keys and text:find('^%s*:', pos + 1) then
+                local key = text:sub(first + 1, pos - 1)
+                if escaped then
+                    local ok, decoded = pcall(vim.json.decode, text:sub(first, pos))
+                    if ok then key = decoded end
+                end
+                if keys[key] then return key end
+                keys[key] = true
+            end
+        elseif token == object_open then
+            stack[#stack + 1] = {}
+        elseif token == array_open then
+            stack[#stack + 1] = false
+        elseif token == object_close or token == array_close then
+            stack[#stack] = nil
+        elseif (token >= upper_a and token <= upper_z) or (token >= lower_a and token <= lower_z) then
+            local word = text:match('^%a+', pos)
+            if not bad and (word == 'NaN' or word == 'Infinity') then bad = word end
+            pos = pos + #word - 1
         end
+        pos = pos + 1
     end
-end
-
--- First non-standard numeric literal (NaN/Infinity) outside strings, or nil.
--- jq silently turns these into null or a huge number.
-local function find_nonstandard_number(text)
-    local pos = 1
-    while true do
-        local i = text:find('["%a]', pos)
-        if not i then return end
-        if text:sub(i, i) == '"' then
-            local j = i
-            repeat
-                j = text:find('["\\]', j + 1)
-                if not j then return end
-                if text:sub(j, j) == '\\' then j = j + 1 end
-            until text:sub(j, j) == '"'
-            pos = j + 1
-        else
-            local word = text:match('^%a+', i)
-            if word == 'NaN' or word == 'Infinity' then return word end
-            pos = i + #word
-        end
-    end
+    return nil, bad
 end
 
 local function run_jq(args, line1, line2)
     local lines = vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false)
     local input = table.concat(lines, '\n')
-    local dup = find_duplicate_key(input)
+    local dup, bad = check_json(input)
     if dup then
         vim.notify('Duplicate JSON key "' .. dup .. '": buffer left unchanged', vim.log.levels.WARN)
         return
     end
-    local bad = find_nonstandard_number(input)
     if bad then
         vim.notify('Invalid JSON value ' .. bad .. ': buffer left unchanged', vim.log.levels.WARN)
         return
