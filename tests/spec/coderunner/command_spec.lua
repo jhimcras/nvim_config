@@ -1,9 +1,7 @@
 local H = require('tests.spec.coderunner.helpers')
 local command = require('nvim_config.coderunner.command')
+local exec = require('nvim_config.coderunner.exec')
 local queue = require('nvim_config.coderunner.queue')
--- Spawning nvim -l and killing its process tree is much slower on Windows.
-local win = vim.fn.has('win32') == 1
-local scale, slack = win and 10 or 1, win and 1500 or 0
 local function run(entry, ctx, opts)
     local result
     command.run(entry, ctx, opts, function(r) result = r end)
@@ -12,13 +10,17 @@ local function run(entry, ctx, opts)
 end
 
 describe('coderunner command', function()
-    local root, results, ctx
+    local root, results, ctx, restore_execution
     before_each(function()
         root, results = H.workspace(), {}
         vim.fn.mkdir(root .. '/docs', 'p')
         ctx = { workspace = root, docdir = root .. '/docs', code = '한글\n', attrs = {}, kind = 'runner' }
     end)
     after_each(function()
+        if restore_execution then
+            restore_execution()
+            restore_execution = nil
+        end
         for _, result in ipairs(results) do command.release(result) end
         vim.fn.delete(root, 'rf')
     end)
@@ -55,7 +57,7 @@ describe('coderunner command', function()
         assert.equals('success', image.status); assert.equals(bytes, image.stdout)
         ctx.kind = 'runner'
         local text = execute({ input = 'stdin', cmd = H.tool('stdin') })
-        assert.equals(require('nvim_config.coderunner.exec').clean_utf8(bytes), text.stdout)
+        assert.equals(exec.clean_utf8(bytes), text.stdout)
         assert.not_equals(bytes, text.stdout)
     end)
     it('uses renderer tmpdir and sends stdin on every step', function()
@@ -104,18 +106,51 @@ describe('coderunner command', function()
         local report = vim.json.decode(result.stdout)
         assert.same({ ctx.attrs.value }, report.args); assert.equals(ctx.attrs.value, report.var)
     end)
+    local function control_execution()
+        local hrtime, run_step = vim.uv.hrtime, exec.run_step
+        restore_execution = function()
+            vim.uv.hrtime, exec.run_step = hrtime, run_step
+        end
+        local now, steps = 0, {}
+        vim.uv.hrtime = function() return now * 1e6 end
+        exec.run_step = function(_, opts, callback)
+            steps[#steps + 1] = {
+                timeout = opts.timeout,
+                finish = function(duration, status)
+                    now = now + duration
+                    callback({ status = status, stdout = '', stderr = '' })
+                end,
+            }
+        end
+        return steps
+    end
+
     it('applies one timeout budget to all steps', function()
-        local result = execute({ steps = { H.tool('sleep-ms', '80'), H.tool('sleep-ms', '80') } }, ctx, { timeout = 140 })
+        local steps, result = control_execution()
+        results[#results + 1] = command.run({ steps = { { 'first' }, { 'second' } } }, ctx, { timeout = 140 },
+            function(r) result = r end)
+        assert.equals(140, steps[1].timeout)
+        steps[1].finish(80, 'success')
+        assert.equals(60, steps[2].timeout)
+        steps[2].finish(60, 'timeout')
+        H.wait(function() return result ~= nil end)
         assert.equals('timeout', result.status)
-        assert.is_true(result.elapsed < 250 + slack)
     end)
     it('excludes queue wait from timeout and creates no tempdir for queued cancellation', function()
+        local steps = control_execution()
         local q, first, second, cancelled = queue.new(1)
-        command.run({ cmd = H.tool('sleep-ms', tostring(150 * scale)) }, ctx, { queue = q }, function(r) first = r; results[#results + 1] = r end)
-        command.run({ cmd = H.tool('exit', '0') }, ctx, { queue = q, timeout = 100 * scale }, function(r) second = r; results[#results + 1] = r end)
-        local pending = command.run({ cmd = H.tool('hang') }, ctx, { queue = q }, function(r) cancelled = r end)
+        results[#results + 1] = command.run({ cmd = { 'first' } }, ctx, { queue = q }, function(r) first = r end)
+        results[#results + 1] = command.run({ cmd = { 'second' } }, ctx, { queue = q, timeout = 100 },
+            function(r) second = r end)
+        local pending = command.run({ cmd = { 'pending' } }, ctx, { queue = q }, function(r) cancelled = r end)
+        results[#results + 1] = pending
+        assert.equals(1, #steps)
         assert.is_nil(pending.tmpdir); assert.is_true(pending.cancel())
+        steps[1].finish(150, 'success')
+        assert.equals(100, steps[2].timeout)
+        steps[2].finish(10, 'success')
         H.wait(function() return first and second and cancelled end)
+        assert.equals(2, #steps)
         assert.equals('success', second.status); assert.equals('cancelled', cancelled.status)
         assert.is_nil(cancelled.tmpdir)
     end)
