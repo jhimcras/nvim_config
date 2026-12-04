@@ -154,6 +154,7 @@ local function is_session_file(name)
         name:match('%.qf%.') or
         name:match('%.loc%.') or
         name:match('%.qfwins%.lua$') or
+        name:match('%.launcher%.lua%.%d+%.lua$') or
         name:match('%.launcher%.%d+%.lua$')
     )
 end

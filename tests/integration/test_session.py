@@ -148,9 +148,15 @@ class Session(TmuxCase):
             self.wait_lua("return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ':t')", "report.txt")
 
     def test_lua_suffix_session_is_completed_and_sidecars_are_not(self):
+        self.command("lua require('nvim_config.launcher').Launch('sh', {'-c', 'echo saved'}, "
+                     "vim.fn.getcwd(), nil, nil, nil, 'use', nil, nil, 'completion-build')")
+        self.wait_lua("return vim.bo.filetype", "launcher")
+        self.wait_lua("return vim.b.launcher_status", "done")
+        launcher_win = self.lua("return vim.api.nvim_get_current_win()")
         self.command("SaveSession draft.lua")
         self.command("SaveSession draft.txt")
         self.wait_lua("return vim.fn.filereadable(vim.fn.stdpath('data') .. '/sessions/draft.lua')", 1)
+        self.assertIn(f"draft.lua.launcher.lua.{launcher_win}.lua", self._sessions())
         for cmd in ("SaveSession", "RemoveSession"):
             got = self.lua(f"return vim.fn.getcompletion('{cmd} draft', 'cmdline')")
             self.assertEqual(["draft.lua", "draft.txt"], sorted(got))
