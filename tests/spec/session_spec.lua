@@ -63,11 +63,21 @@ describe('session.SessionList', function()
         assert.same({'__test__session'}, owned(session.SessionList('')))
     end)
 
-    it('excludes plain .lua files', function()
-        touch('__test__session')
+    it('lists .lua files in the sessions directory except reserved sidecars', function()
+        local name = '__test__session.lua'
+        local path = sessions_dir .. '/' .. name
+        table.insert(test_files, path)
+        local previous_session = vim.v.this_session
+        vim.cmd('mksession! ' .. vim.fn.fnameescape(path))
+        vim.v.this_session = previous_session
         touch('__test__config.lua')
+        touch(name .. '.qf.lua')
+        touch(name .. '.loc.99999.lua')
+        touch(name .. '.qfwins.lua')
+        touch(name .. '.launcher.99999.lua')
 
-        assert.same({'__test__session'}, owned(session.SessionList('')))
+        assert.same({'__test__config.lua', name}, owned(session.SessionList('')))
+        assert.same({name}, owned(session.SessionList('__test__session')))
     end)
 
     it('returns multiple session files when arglead is empty', function()
