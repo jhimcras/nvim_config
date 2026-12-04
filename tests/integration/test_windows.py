@@ -18,6 +18,66 @@ class Windows(TmuxCase):
         self.assertEqual(side, self.lua(
             "return vim.fn.winlayout()[2][2][2] == vim.api.nvim_get_current_win()"))
 
+    def test_reopen_restores_the_alternate_file(self):
+        self.file("first.txt", "first\n")
+        self.file("second.txt", "second\n")
+        self.command("rightbelow vsplit first.txt")
+        self.command("edit second.txt")
+        self.assertEqual("first.txt", self.lua("return vim.fn.expand('#:t')"))
+        self.command("close")
+        self.command("Reopen")
+
+        self.assertEqual(["second.txt", "first.txt"], self.lua(
+            "return {vim.fn.expand('%:t'), vim.fn.expand('#:t')}"))
+        self.keys("C-^")
+        self.wait_lua("return vim.fn.expand('%:t')", "first.txt")
+
+    def test_reopen_restores_the_window_local_argument_list(self):
+        self.file("wrong.txt", "wrong\n")
+        self.file("first.txt", "first\n")
+        self.file("second.txt", "second\n")
+        self.command("args main.txt wrong.txt")
+        self.command("rightbelow vsplit")
+        self.command("arglocal first.txt second.txt")
+        self.command("close")
+        self.command("Reopen")
+
+        self.assertEqual([["first.txt", "second.txt"], 0, "first.txt"], self.lua(
+            "return {vim.fn.argv(), vim.fn.argidx(), vim.fn.expand('%:t')}"))
+        self.command("next")
+        self.assertEqual("second.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.file("third file.txt", "third\n")
+        self.command(r"argadd third\ file.txt")
+        self.command("close")
+        self.command("Reopen")
+        self.assertEqual([["first.txt", "second.txt", "third file.txt"], 1, "second.txt"], self.lua(
+            "return {vim.fn.argv(), vim.fn.argidx(), vim.fn.expand('%:t')}"))
+        self.command("next")
+        self.assertEqual("third file.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.command("wincmd h")
+        self.assertEqual([["main.txt", "wrong.txt"], 0, "main.txt"], self.lua(
+            "return {vim.fn.argv(), vim.fn.arglistid(), vim.fn.expand('%:t')}"))
+
+    def test_reopen_restores_visible_window_local_matches(self):
+        self.file("main.txt", "workspace notes\nREVIEW_PENDING belongs to review.txt\n")
+        self.command("edit")
+        self.file("review.txt", "review log\nREVIEW_PENDING investigate this record\nREVIEW_DONE checked\n")
+        self.command("rightbelow vsplit review.txt")
+        self.command("match Search /REVIEW_PENDING/")
+        self.command("close")
+        self.command("Reopen")
+
+        matches = self.lua("return vim.fn.getmatches()")
+        self.assertEqual([("Search", "REVIEW_PENDING")], [
+            (match["group"], match["pattern"]) for match in matches
+        ])
+        self.assertEqual([], self.lua("return vim.fn.getmatches(vim.fn.win_getid(vim.fn.winnr('h')))"))
+        self.command("redraw!")
+        self.assertTrue(self.lua(
+            "local pos = vim.fn.screenpos(0, 2, 1) "
+            "return vim.fn.screenattr(pos.row, pos.col) "
+            "~= vim.fn.screenattr(pos.row, pos.col + #'REVIEW_PENDING ')"))
+
     def test_reopen_keeps_window_local_directory(self):
         self.file("target.txt", "ROOT_TARGET\n")
         self.file("sub/editor.txt", "EDITOR\n")

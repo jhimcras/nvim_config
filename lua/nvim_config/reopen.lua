@@ -46,9 +46,16 @@ local function win_state(win)
     if not vim.wo[win].wrap then
         state.leftcol = api.nvim_win_call(win, function() return vim.fn.winsaveview().leftcol end)
     end
-    -- Window-local directory (:lcd) decides how relative paths resolve.
-    state.lcd = api.nvim_win_call(win, function()
-        return vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
+    state.matches = vim.fn.getmatches(win)
+    api.nvim_win_call(win, function()
+        -- Window-local directory (:lcd) decides how relative paths resolve.
+        state.lcd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
+        state.altbuf = vim.fn.bufnr('#')
+        state.arglist = vim.fn.arglistid()
+        if state.arglist ~= 0 then
+            state.args = vim.fn.argv()
+            state.argidx = vim.fn.argidx()
+        end
     end)
     state.diff = vim.wo[win].diff or nil
     if state.buftype == 'quickfix' then
@@ -294,12 +301,36 @@ local function has_neighbour(win, a, b)
     return ok and res
 end
 
-local function apply_view(win, state)
-    if state.lcd and vim.fn.isdirectory(state.lcd) == 1 then
-        pcall(api.nvim_win_call, win, function()
-            vim.cmd('lcd ' .. vim.fn.fnameescape(state.lcd))
-        end)
+local function restore_args(state)
+    if state.arglist == 0 then
+        if vim.fn.arglistid() ~= 0 then vim.cmd.argglobal() end
+        return
     end
+    -- Keep a shared local list if the split already inherited it at this index.
+    if vim.fn.arglistid() == state.arglist and vim.fn.argidx() == state.argidx then return end
+    vim.cmd.arglocal()
+    if vim.fn.argc() > 0 then vim.cmd('%argdelete') end
+    if #state.args == 0 then return end
+
+    -- Prepending shifts the index without editing the selected argument.
+    local args = vim.tbl_map(vim.fn.fnameescape, state.args)
+    vim.cmd.argadd({ range = { 0 }, args = vim.list_slice(args, state.argidx + 1) })
+    if state.argidx > 0 then
+        vim.cmd.argadd({ range = { 0 }, args = vim.list_slice(args, 1, state.argidx) })
+    end
+end
+
+local function apply_view(win, state)
+    api.nvim_win_call(win, function()
+        if state.lcd and vim.fn.isdirectory(state.lcd) == 1 then
+            pcall(vim.cmd, 'lcd ' .. vim.fn.fnameescape(state.lcd))
+        end
+        pcall(restore_args, state)
+        if api.nvim_buf_is_valid(state.altbuf) then
+            vim.fn.setreg('#', state.altbuf)
+        end
+        pcall(vim.fn.setmatches, state.matches)
+    end)
     -- Without a neighbour, leftover rows would go into cmdheight.
     if has_neighbour(win, 'h', 'l') then
         pcall(api.nvim_win_set_width, win, state.width)
