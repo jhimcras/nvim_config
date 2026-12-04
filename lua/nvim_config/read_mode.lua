@@ -350,10 +350,18 @@ function M.setup()
             if not M.is_active(win) then
                 return
             end
+            -- A successful search can wrap to the same position. Check for
+            -- a new native error instead of comparing cursor positions.
+            local previous_error = vim.v.errmsg
+            vim.v.errmsg = ''
             resolving_search = true
             vim.schedule(function()
                 resolving_search = false
-                if vim.api.nvim_win_is_valid(win) then
+                if vim.v.errmsg ~= '' then
+                    return
+                end
+                vim.v.errmsg = previous_error
+                if M.is_active(win) and vim.api.nvim_win_is_valid(win) then
                     resolve_match(win, vim.api.nvim_win_get_cursor(win))
                 end
             end)

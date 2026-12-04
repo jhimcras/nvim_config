@@ -66,6 +66,34 @@ class ReadModeExit(TmuxCase):
 
 
 class ReadModeSearchEnd(TmuxCase):
+    def test_search_without_match_reports_and_keeps_view(self):
+        lines = ["x"] * 120
+        lines[79] = "NEEDLE"
+        self.file("note.txt", "\n".join(lines) + "\n")
+        self.command("edit note.txt")
+        self.keys("Space", "r")
+        self.wait_lua("return vim.w.read_mode_active == true", True)
+        self.keys("5", "0", "G", "z", "t")
+        self.wait_lua("return vim.fn.winsaveview().topline", 50)
+
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "absent_token")
+        self.keys("Enter")
+        self.wait_screen("E486")
+        self.assertEqual(50, self.lua("return vim.fn.winsaveview().topline"))
+        self.assertEqual([50, 0], self.lua("return vim.api.nvim_win_get_cursor(0)"))
+        self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
+
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "NEEDLE")
+        self.keys("Enter")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)", [80, 0])
+        self.wait_lua(MARKS, 1)
+        self.assertIn("E486", self.lua("return vim.v.errmsg"))
+        self.lua("vim.v.errmsg = '' return true")
+
     def test_n_past_last_match_reports_and_keeps_view(self):
         lines = ["x"] * 40
         lines[9] = lines[29] = "NEEDLE"
