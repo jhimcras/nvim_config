@@ -37,6 +37,7 @@ local START, END = 1, 5
 describe('rendermark diagram items', function()
   local img, src, buf, win, png, store, sets
   local old_ui, old_backend
+  local restore_timer
 
   -- Fresh module, fake vim.ui.img that counts `set`, and one window on `buf`.
   before_each(function()
@@ -65,6 +66,10 @@ describe('rendermark diagram items', function()
   end)
 
   after_each(function()
+    if restore_timer then
+      restore_timer()
+      restore_timer = nil
+    end
     -- Let scheduled syncs (refresh) run while their buffer and window still exist.
     vim.wait(30, function() return false end)
     pcall(img.diagram_cleanup_buf, buf)
@@ -220,22 +225,43 @@ describe('rendermark diagram items', function()
       src.status, src.path = 'none', nil
       img.refresh(buf)
       enter_block()
+
+      local new_timer, schedule_wrap = vim.uv.new_timer, vim.schedule_wrap
+      restore_timer = function()
+        vim.uv.new_timer, vim.schedule_wrap = new_timer, schedule_wrap
+      end
+      local pending
+      vim.schedule_wrap = function(fn) return fn end
+      vim.uv.new_timer = function()
+        return {
+          start = function(_, delay, repeat_interval, callback)
+            assert.is_nil(pending)
+            assert.equals(400, delay)
+            assert.equals(0, repeat_interval)
+            pending = callback
+          end,
+          stop = function() pending = nil end,
+          close = function() end,
+        }
+      end
+
       collect()
+      local first = pending
+      assert.is_function(first)
       collect()
-      collect()
+      local latest = pending
+      assert.is_function(latest)
+      assert.not_equals(first, latest)
       assert.equals(0, #src.live_calls)
-      vim.wait(250, function() return false end)
-      collect() -- re-armed by the repeat
-      assert.equals(0, #src.live_calls)
-      assert.is_true(vim.wait(1500, function() return #src.live_calls > 0 end, 20))
-      vim.wait(600, function() return false end)
+      pending = nil
+      latest()
       assert.equals(1, #src.live_calls)
       assert.equals(buf, src.live_calls[1].buf)
       assert.equals(START, src.live_calls[1].row)
       assert.equals(0, #preview_windows()) -- nothing to show before the render exists
       -- Same text: asked once, not again.
       collect()
-      vim.wait(600, function() return false end)
+      assert.is_nil(pending)
       assert.equals(1, #src.live_calls)
     end)
 
