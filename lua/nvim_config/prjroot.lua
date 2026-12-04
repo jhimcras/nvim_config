@@ -115,7 +115,7 @@ end
 function M.setup()
     vim.api.nvim_create_autocmd({'BufWritePost', 'DirChanged'}, {callback = M.ClearCache})
     vim.api.nvim_create_autocmd({'BufRead', 'BufNew'}, {pattern = '.prjroot', callback = function() vim.bo.filetype = 'lua' end})
-    vim.api.nvim_create_autocmd('BufRead', { callback = function()
+    vim.api.nvim_create_autocmd({'BufRead', 'BufNewFile'}, { callback = function()
         local cfg = M.GetCurrentConfig()
         if type(cfg) == 'table' and cfg.options then
             for opt, value in pairs(cfg.options) do
