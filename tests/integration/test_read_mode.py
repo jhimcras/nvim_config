@@ -170,3 +170,28 @@ class ReadModeRepeatAndSplit(TmuxCase):
         self.command("wincmd p")
         self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
         self.assertFalse(self.lua("return vim.wo.relativenumber"))
+
+
+class ReadModeNohlsearch(TmuxCase):
+    def test_nohlsearch_clears_read_search_highlight(self):
+        self.file("note.txt", "heading\none prefix NEEDLE suffix\nending\n")
+        self.command("edit note.txt")
+        self.keys("Space", "r")
+        self.wait_lua("return vim.w.read_mode_active == true", True)
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "NEEDLE")
+        self.keys("Enter")
+        self.wait_lua(MARKS, 1)
+        self.assertEqual(1, self.lua("return vim.v.hlsearch"))
+        self.command("nohlsearch")
+        self.wait_lua(MARKS, 0)
+        self.assertEqual(0, self.lua("return vim.v.hlsearch"))
+        self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
+        self.assertEqual(2, self.lua("return vim.api.nvim_win_get_cursor(0)[1]"))
+        # capture-pane -e emits SGR only on attribute changes, so an unbroken
+        # run means NEEDLE shares its neighbours' colours.
+        self.wait_screen("one prefix NEEDLE suffix")
+        ansi = self.tmux("capture-pane", "-p", "-e", "-t", "test:0.0")
+        line = next(row for row in ansi.splitlines() if "NEEDLE" in row)
+        self.assertIn("one prefix NEEDLE suffix", line)

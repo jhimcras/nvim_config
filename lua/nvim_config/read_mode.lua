@@ -338,6 +338,26 @@ function M.setup()
         callback = pin_current_view,
     })
 
+    -- :nohlsearch fires no autocmd but redraws; drop the match highlight then.
+    -- The anchor stays so n/N still continue from it.
+    vim.api.nvim_set_decoration_provider(search_ns, {
+        on_start = function()
+            if vim.v.hlsearch ~= 0 then
+                return
+            end
+            for win, st in pairs(search_state) do
+                if st.hl_id then
+                    vim.schedule(function()
+                        if vim.v.hlsearch == 0 and search_state[win] == st then
+                            clear_search_highlight(win)
+                            st.hl_id = nil
+                        end
+                    end)
+                end
+            end
+        end,
+    })
+
     -- The jump lands after the cmdline closes; read the cursor a tick later.
     vim.api.nvim_create_autocmd('CmdlineLeave', {
         group = group,
