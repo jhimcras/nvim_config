@@ -6,10 +6,22 @@ function M.setup()
         if start_line < 1 or end_line < start_line then return end
         local info = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
         local is_loclist = info.loclist == 1
-        local what = { size = 0 }
-        local size = (is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)).size
+        local what = { size = 0, idx = 0 }
+        local list = is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)
+        local size = list.size
         end_line = math.min(end_line, size)
         if end_line < start_line then return end
+
+        -- Replacing the items resets the current entry to 1; keep pointing at
+        -- the same item, or at the one that follows a deleted current item.
+        local count = end_line - start_line + 1
+        local idx = list.idx
+        if idx > end_line then
+            idx = idx - count
+        elseif idx >= start_line then
+            idx = start_line
+        end
+        idx = math.min(idx, size - count)
 
         -- Keep item dictionaries in Vim's native list while removing the range.
         local get = is_loclist and 'getloclist(0)' or 'getqflist()'
@@ -17,11 +29,12 @@ function M.setup()
         api.nvim_exec2(table.concat({
             'let s:delete_items = ' .. get,
             ('call remove(s:delete_items, %d, %d)'):format(start_line - 1, end_line - 1),
-            'call ' .. set .. "'r', {'items': s:delete_items})",
+            'call ' .. set .. "'r', {'items': s:delete_items"
+                .. (idx > 0 and (", 'idx': %d})"):format(idx) or '})'),
             'unlet s:delete_items',
         }, '\n'), {})
 
-        local new_line = math.min(start_line, size - (end_line - start_line + 1))
+        local new_line = math.min(start_line, size - count)
         if new_line > 0 then
             vim.api.nvim_win_set_cursor(0, { new_line, 0 })
         end
