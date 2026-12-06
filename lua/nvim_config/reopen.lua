@@ -59,6 +59,7 @@ local function win_state(win)
         end
     end)
     state.diff = vim.wo[win].diff or nil
+    state.winfixbuf = vim.wo[win].winfixbuf or nil
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
         -- filewinid ~= 0 marks a location list, owned by an origin window.
@@ -373,6 +374,10 @@ local function apply_view(win, state)
         vim.fn.winrestview { topline = state.topline, lnum = row, col = state.cursor[2],
             leftcol = state.leftcol }
     end)
+    -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.
+    if state.winfixbuf then
+        api.nvim_set_option_value('winfixbuf', true, { win = win, scope = 'local' })
+    end
 end
 
 -- A restored loclist loses filewinid (used by grep.lua); :lopen from the origin rebuilds it.

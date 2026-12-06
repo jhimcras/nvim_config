@@ -346,3 +346,22 @@ class Windows(TmuxCase):
             self.assertTrue(self.lua("return vim.wo.diff and vim.wo.scrollbind"))
             self.assertTrue(self.lua("return vim.fn.diff_hlID(2, 1) > 0"))
             self.command("wincmd w")
+
+    def test_reopen_keeps_window_fixed_buffer(self):
+        self.file("reference.txt", "reference\n")
+        self.file("other.txt", "other\n")
+        self.command("rightbelow vsplit reference.txt")
+        self.command("setlocal winfixbuf")
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+        self.assertEqual(["reference.txt", True], self.lua(
+            "return {vim.fn.expand('%:t'), vim.wo.winfixbuf}"))
+        self.command("edit other.txt")
+        self.assertIn("E1513", self.lua("return vim.v.errmsg"))
+        self.assertEqual("reference.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.lua("vim.v.errmsg = '' return true")
+        self.command("wincmd h")
+        self.assertEqual(["main.txt", False], self.lua(
+            "return {vim.fn.expand('%:t'), vim.wo.winfixbuf}"))
