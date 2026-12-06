@@ -56,7 +56,8 @@ local function make_reader(state)
             if #results > 0 then
                 vim.schedule(function()
                     if not state.killed then
-                        vim.fn.setloclist(state.wndidforll, {}, 'a', {nr = state.loclist_nr, lines = results})
+                        -- rg --vimgrep format; the long default 'errorformat' is ~8x slower to parse.
+                        vim.fn.setloclist(state.wndidforll, {}, 'a', {nr = state.loclist_nr, lines = results, efm = '%f:%l:%c:%m'})
                     end
                 end)
             end
