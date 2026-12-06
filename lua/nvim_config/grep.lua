@@ -26,6 +26,48 @@ local function confirm_previous_search(wndidforll)
 
 end
 
+-- rg outruns setloclist: one scheduled append per read chunk queued seconds of
+-- appends ahead of RPC requests and keys. Reads only queue the raw chunk, and a
+-- single flush at a time appends about FLUSH_LINES lines, so they interleave.
+local FLUSH_LINES = 1000
+
+local function flush(state)
+    if state.killed then
+        state.chunks, state.head, state.tail = {}, 1, 0
+    end
+    local lines = {}
+    while #lines < FLUSH_LINES and state.head <= state.tail do
+        local data = state.chunks[state.head]
+        state.chunks[state.head] = nil
+        state.head = state.head + 1
+        if data:find('\r', 1, true) then
+            data = data:gsub('\r\n', '\n')
+        end
+        local text = state.remain .. data
+        for line in text:gmatch('([^\n]*)\n') do
+            if line ~= "" then
+                lines[#lines+1] = line
+            end
+        end
+        local rest = text:match('^.*\n()')
+        state.remain = rest and text:sub(rest) or text
+    end
+    if #lines > 0 then
+        -- rg --vimgrep format; the long default 'errorformat' is ~8x slower to parse.
+        vim.fn.setloclist(state.wndidforll, {}, 'a', {nr = state.loclist_nr, lines = lines, efm = '%f:%l:%c:%m'})
+    end
+    if state.head <= state.tail then
+        vim.schedule(function() flush(state) end)
+        return
+    end
+    state.chunks, state.head, state.tail, state.flushing = {}, 1, 0, false
+    if state.on_drained then
+        local on_drained = state.on_drained
+        state.on_drained = nil
+        on_drained()
+    end
+end
+
 local function make_reader(state)
     return function(err, data)
         if state.killed then return end
@@ -35,31 +77,11 @@ local function make_reader(state)
             return
         end
         if data then
-            data = data:gsub('\r\n', '\n')
-            local vals = vim.split(data, "\n")
-
-            state.remain = state.remain or ""
-            vals[1] = state.remain .. vals[1]
-            if data:sub(-1) ~= "\n" then
-                state.remain = table.remove(vals)
-            else
-                state.remain = nil
-            end
-
-            local results = {}
-            for _, d in ipairs(vals) do
-                if d ~= "" then
-                    results[#results+1] = d
-                end
-            end
-
-            if #results > 0 then
-                vim.schedule(function()
-                    if not state.killed then
-                        -- rg --vimgrep format; the long default 'errorformat' is ~8x slower to parse.
-                        vim.fn.setloclist(state.wndidforll, {}, 'a', {nr = state.loclist_nr, lines = results, efm = '%f:%l:%c:%m'})
-                    end
-                end)
+            state.tail = state.tail + 1
+            state.chunks[state.tail] = data
+            if not state.flushing then
+                state.flushing = true
+                vim.schedule(function() flush(state) end)
             end
         end
     end
@@ -67,7 +89,12 @@ local function make_reader(state)
 end
 
 local function make_exit_callback(state)
-    return function(code, signal)
+    local function on_exit(code, signal)
+        -- Report the final status only after queued results are appended.
+        if state.flushing then
+            state.on_drained = function() on_exit(code, signal) end
+            return
+        end
         local final_status = (state.killed or signal ~= 0) and 'killed' or 'done'
         state.killed = true
         spinner.stop(state.redraw_timer)
@@ -81,6 +108,7 @@ local function make_exit_callback(state)
             registry.unregister(state.qf_buf)
         end
     end
+    return on_exit
 
 end
 
@@ -245,7 +273,7 @@ function M.asyncGrep(term, word, wndidforll)
         return
     end
     confirm_previous_search(wndidforll)
-    local state = { killed = false, remain = "", wndidforll = wndidforll }
+    local state = { killed = false, remain = "", wndidforll = wndidforll, chunks = {}, head = 1, tail = 0 }
     local onread = make_reader(state)
     local onexit = make_exit_callback(state)
     open_loclist(state, term, word)

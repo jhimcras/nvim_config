@@ -51,6 +51,30 @@ describe('grep staged process callbacks', function()
         assert.same({}, registry.list())
     end)
 
+    it('appends queued reads in bounded steps and reports done after the last one', function()
+        for chunk = 0, 2 do
+            local lines = {}
+            for n = 1, 800 do
+                lines[n] = ('%s:%d:1:match'):format(path, chunk * 800 + n)
+            end
+            callbacks.onread(nil, table.concat(lines, '\n') .. '\n')
+        end
+        local setloclist, appends = vim.fn.setloclist, {}
+        vim.fn.setloclist = function(win, list, action, what)
+            if action == 'a' then
+                appends[#appends+1] = { #what.lines, vim.w[locwin].grep_status }
+            end
+            return setloclist(win, list, action, what)
+        end
+        callbacks.onexit(0, 0)
+        local ok = vim.wait(1000, function() return vim.w[locwin].grep_status == 'done' end)
+        vim.fn.setloclist = setloclist
+        assert.is_true(ok)
+        assert.same({ { 1600, 'searching' }, { 800, 'searching' } }, appends)
+        assert.equals(2400, #vim.fn.getloclist(origin))
+        assert.same({}, registry.list())
+    end)
+
     it('drops queued reads after cancellation and preserves killed status', function()
         callbacks.onread(nil, path .. ':1:2:queued match\n')
         local feedkeys = vim.api.nvim_feedkeys
