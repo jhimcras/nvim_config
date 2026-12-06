@@ -55,6 +55,53 @@ local function check_json(text)
     return nil, bad
 end
 
+-- Collect number literals outside strings, in document order, so jq output can
+-- be checked against the input (jq clamps exponents beyond double range).
+local function numbers(text)
+    local list = {}
+    local pos = 1
+    while pos <= #text do
+        local token = byte(text, pos)
+        if token == quote then
+            pos = pos + 1
+            while pos <= #text and byte(text, pos) ~= quote do
+                if byte(text, pos) == escape then pos = pos + 1 end
+                pos = pos + 1
+            end
+            pos = pos + 1
+        else
+            local literal = text:match('^%-?%d+%.?%d*[eE]?[+-]?%d*', pos)
+            if literal then
+                list[#list + 1] = literal
+                pos = pos + #literal
+            else
+                pos = pos + 1
+            end
+        end
+    end
+    return list
+end
+
+-- Exact decimal value as "sign digits e exponent", independent of notation.
+local function number_value(literal)
+    local sign, int, frac, exp = literal:match('^(%-?)(%d+)%.?(%d*)[eE]?([+-]?%d*)$')
+    if not sign then return literal end
+    local digits = (int .. frac):gsub('^0+', '')
+    if digits == '' then return '0' end
+    local trailing = #digits:match('0*$')
+    digits = digits:sub(1, #digits - trailing)
+    local exponent = (tonumber(exp) or 0) - #frac + trailing
+    return sign .. digits .. 'e' .. string.format('%.0f', exponent)
+end
+
+-- Return the first input number literal whose value jq did not reproduce.
+local function changed_number(input, output)
+    local before, after = numbers(input), numbers(output)
+    for i, literal in ipairs(before) do
+        if not after[i] or number_value(literal) ~= number_value(after[i]) then return literal end
+    end
+end
+
 local function run_jq(args, line1, line2)
     local lines = vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false)
     local input = table.concat(lines, '\n')
@@ -70,6 +117,12 @@ local function run_jq(args, line1, line2)
     local out = vim.fn.systemlist(args, input)
     if vim.v.shell_error ~= 0 then
         vim.notify(table.concat(out, '\n'), vim.log.levels.ERROR)
+        return
+    end
+    local changed = changed_number(input, table.concat(out, '\n'))
+    if changed then
+        vim.notify('JSON number ' .. changed .. ' cannot be preserved by jq: buffer left unchanged',
+            vim.log.levels.WARN)
         return
     end
     vim.api.nvim_buf_set_lines(0, line1 - 1, line2, false, out)
