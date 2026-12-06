@@ -76,7 +76,9 @@ function M.tabtitle(n)
             title[#title+1] = string.format('[%s]', pr)
         end
         for _, bufname in ipairs(bufnames) do
-            if bufname == '' then
+            if bufname:find('^calendric://') then
+                title[#title+1] = 'Calendric'
+            elseif bufname == '' then
                 title[#title+1] = 'No Name'
             else
                 if bufname:sub(bufname:len()) == env.dir_sep then

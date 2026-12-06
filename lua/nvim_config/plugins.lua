@@ -66,6 +66,11 @@ function M.setup()
         -- { 'catppuccin/nvim', config = SetColorsAndHighlighting },
 
         { 'norcalli/nvim-colorizer.lua' },
+        { vim.fn.expand('~/workspace/calendric.nvim'), config = function() require'calendric'.setup({
+            border_fade = 0.5,
+            round_corners = true,
+            week_start = 0,
+        }) end },
     }
 
     if env.os.unix then
