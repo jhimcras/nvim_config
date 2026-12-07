@@ -85,6 +85,22 @@ class Grep(TmuxCase):
         self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 2)
         self.assert_no_errors()
 
+    def test_colder_after_cfilter_restores_unfiltered_results(self):
+        self.file("main.txt", "needle keep alpha\nneedle drop beta\nneedle keep gamma\n")
+        self.command("edit")
+        self.command("vimgrep /needle/ main.txt")
+        self.command("copen")
+        self.wait_lua("return #vim.fn.getqflist()", 3)
+        self.command("Cfilter /keep/")
+        self.wait_lua("return #vim.fn.getqflist()", 2)
+        self.wait_screen(":vimgrep /needle/ main.txt → keep")
+        self.assertNotIn("main.txt|2 col 1-7| needle drop beta", self.screen())
+        self.command("colder")
+        self.wait_lua("return #vim.fn.getqflist()", 3)
+        self.wait_screen("main.txt|2 col 1-7| needle drop beta")
+        self.assertNotIn(":vimgrep /needle/ main.txt →", self.screen())
+        self.assert_no_errors()
+
     def test_lfilter_label_survives_lclose_and_lopen(self):
         self.file("main.txt", "needle keep alpha\nneedle drop beta\nneedle keep gamma\n")
         self.command("Grep needle")

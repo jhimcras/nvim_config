@@ -67,7 +67,9 @@ function M.setup()
     -- and back costs far more than the filtering. match() over the list of
     -- texts compiles the pattern once, and buffer names are matched once per
     -- buffer instead of once per item.
-    local function filter_list(get, set, pat, bang)
+    -- `set` is a set*list() call up to its action; `what` adds keys to its
+    -- dict, evaluated before the call replaces the list.
+    local function filter_list(get, set, pat, bang, what)
         local p = vim.fn.string(pat)
         vim.api.nvim_exec2(table.concat({
             'let s:flt_items = ' .. get,
@@ -83,7 +85,7 @@ function M.setup()
             "let s:flt_keep = luaeval('require\"nvim_config.qflist.filter\"._keep_indices(_A[1], _A[2], _A[3], _A[4], _A[5])', [len(s:flt_items), s:flt_hits, s:flt_bufs, s:flt_named, " .. (bang and 'v:true' or 'v:false') .. '])',
             -- List indexing walks the linked list, so index through 256-item chunks.
             "let s:flt_chunks = map(range(0, len(s:flt_items) - 1, 256), 's:flt_items[v:val : v:val + 255]')",
-            'call ' .. set .. "'r', {'items': map(s:flt_keep, 's:flt_chunks[v:val / 256][v:val % 256]')})",
+            'call ' .. set .. "{'items': map(s:flt_keep, 's:flt_chunks[v:val / 256][v:val % 256]')" .. (what or '') .. '})',
             'unlet s:flt_items s:flt_texts s:flt_hits s:flt_named s:flt_bufs s:flt_keep s:flt_chunks',
         }, '\n'), {})
     end
@@ -96,14 +98,26 @@ function M.setup()
         -- Items belong to the file window (filewinid).
         local info = vim.fn.getloclist(winid, { filewinid = 0 })
         local owner = (info.filewinid and info.filewinid ~= 0) and info.filewinid or winid
-        filter_list('getloclist(' .. owner .. ')', 'setloclist(' .. owner .. ', [], ', term, opts.bang)
+        filter_list('getloclist(' .. owner .. ')', 'setloclist(' .. owner .. ", [], 'r', ", term, opts.bang)
         record_filter(list_id(winid), term, opts.bang)
     end
 
+    -- As the built-in cfilter, :Cfilter pushes the result as a new list so
+    -- :colder returns to the unfiltered one; it keeps the title and carries
+    -- the filter chain over. in_place replaces the current list instead.
+    function M.cfilter(term, bang, in_place)
+        local chain = filter_chains[vim.fn.getqflist({ id = 0 }).id]
+        if in_place then
+            filter_list('getqflist()', "setqflist([], 'r', ", term, bang)
+        else
+            filter_list('getqflist()', "setqflist([], ' ', ", term, bang, ", 'title': getqflist({'title': 0}).title")
+            filter_chains[vim.fn.getqflist({ id = 0 }).id] = chain and vim.deepcopy(chain) or nil
+        end
+        record_filter(vim.fn.getqflist({ id = 0 }).id, term, bang)
+    end
+
     local function handle_cfilter(opts)
-        local term = strip_pat(opts.args)
-        filter_list('getqflist()', 'setqflist([], ', term, opts.bang)
-        record_filter(vim.fn.getqflist({ id = 0 }).id, term, opts.bang)
+        M.cfilter(strip_pat(opts.args), opts.bang)
     end
 
     api.nvim_create_user_command('Lfilter', handle_lfilter, { nargs = '+', bang = true, force = true })

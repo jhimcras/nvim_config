@@ -177,8 +177,12 @@ function M.setup()
                         kept_above = kept_above + 1
                     end
                 end
-                local cmd = is_loclist and 'Lfilter!' or 'Cfilter!'
-                vim.cmd(cmd .. ' /\\v' .. word .. '/')
+                -- Deleting entries edits the list in place, like dd.
+                if is_loclist then
+                    vim.cmd('Lfilter! /\\v' .. word .. '/')
+                else
+                    require'nvim_config.qflist.filter'.cfilter('\\v' .. word, true, true)
+                end
                 local what = { id = 0, size = 0 }
                 local size = (is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)).size
                 if size > 0 then
