@@ -101,6 +101,29 @@ class Grep(TmuxCase):
         self.assertNotIn(":vimgrep /needle/ main.txt →", self.screen())
         self.assert_no_errors()
 
+    def test_lolder_after_lfilter_restores_unfiltered_results(self):
+        self.file("main.txt", "needle keep alpha\nneedle drop beta\nneedle keep gamma\n")
+        owner = self.lua("return vim.api.nvim_get_current_win()")
+        self.command("Grep needle")
+        self.wait_lua("return vim.bo.buftype", "quickfix")
+        self.wait_lua("return vim.w.grep_status", "done")
+        self.wait_lua("return #vim.fn.getloclist(0)", 3)
+        self.command("Lfilter /keep/")
+        self.wait_lua("return #vim.fn.getloclist(0)", 2)
+        self.wait_screen("Search: needle → keep")
+        self.assertNotIn("needle drop beta", self.screen())
+        self.command("lolder")
+        self.wait_lua("return #vim.fn.getloclist(0)", 3)
+        self.wait_screen("needle drop beta")
+        self.assertNotIn("Search: needle →", self.screen())
+        self.assertEqual(owner, self.lua("return vim.fn.getloclist(0, {filewinid=0}).filewinid"))
+        self.assertEqual(self.lua(f"return vim.w[{owner}].loclist_tag"),
+                         self.lua("return vim.w.loclist_tag"))
+        self.command("lnewer")
+        self.wait_lua("return #vim.fn.getloclist(0)", 2)
+        self.wait_screen("Search: needle → keep")
+        self.assert_no_errors()
+
     def test_lfilter_label_survives_lclose_and_lopen(self):
         self.file("main.txt", "needle keep alpha\nneedle drop beta\nneedle keep gamma\n")
         self.command("Grep needle")

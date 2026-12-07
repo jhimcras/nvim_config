@@ -92,14 +92,26 @@ function M.setup()
 
     local function strip_pat(raw) return raw:gsub('^/', ''):gsub('/$', '') end
 
-    local function handle_lfilter(opts)
+    -- Like M.cfilter, for the current window's location list.
+    function M.lfilter(term, bang, in_place)
         local winid = vim.api.nvim_get_current_win()
-        local term = strip_pat(opts.args)
         -- Items belong to the file window (filewinid).
         local info = vim.fn.getloclist(winid, { filewinid = 0 })
         local owner = (info.filewinid and info.filewinid ~= 0) and info.filewinid or winid
-        filter_list('getloclist(' .. owner .. ')', 'setloclist(' .. owner .. ", [], 'r', ", term, opts.bang)
-        record_filter(list_id(winid), term, opts.bang)
+        local get = 'getloclist(' .. owner .. ')'
+        if in_place then
+            filter_list(get, 'setloclist(' .. owner .. ", [], 'r', ", term, bang)
+        else
+            local chain = filter_chains[list_id(winid)]
+            filter_list(get, 'setloclist(' .. owner .. ", [], ' ', ", term, bang,
+                ", 'title': getloclist(" .. owner .. ", {'title': 0}).title")
+            filter_chains[list_id(winid)] = chain and vim.deepcopy(chain) or nil
+        end
+        record_filter(list_id(winid), term, bang)
+    end
+
+    local function handle_lfilter(opts)
+        M.lfilter(strip_pat(opts.args), opts.bang)
     end
 
     -- As the built-in cfilter, :Cfilter pushes the result as a new list so
