@@ -42,6 +42,7 @@ function M.setup()
         { 'tpope/vim-surround' },
         { 'stevearc/oil.nvim', config = require('nvim_config.plugins.oil').setup },
         { 'aklt/plantuml-syntax', cond = event({'FileType'}, {'plantuml'}) },
+        { 'jhimcras/dirdiff.nvim' },
         { 'junegunn/gv.vim', cond = command('GV'), requires = 'tpope/vim-fugitive' },
         { 'wincent/loupe', branch = 'main', config = require('nvim_config.plugins.misc').setup_loupe },
         { 'monkoose/matchparen.nvim', config = function() require'matchparen'.setup() end },
