@@ -252,6 +252,9 @@ end
 
 
 local function quickfix_search_query_compact(bufnr, winid)
+    -- Drop the path after ' │ ' rather than the filter chain.
+    local query = (quickfix_search_query(bufnr, winid) or ''):match('^(.-) │ .+$')
+    if query then return query end
     local title
     local filewinid = vim.fn.getloclist(winid, { filewinid = 0 }).filewinid
     if filewinid and filewinid ~= 0 then
