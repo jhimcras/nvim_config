@@ -365,3 +365,16 @@ class Windows(TmuxCase):
         self.command("wincmd h")
         self.assertEqual(["main.txt", False], self.lua(
             "return {vim.fn.expand('%:t'), vim.wo.winfixbuf}"))
+
+    def test_reopen_keeps_virtual_column_past_line_end(self):
+        self.file("right.txt", "abc\n")
+        self.command("rightbelow vsplit right.txt")
+        self.command("set virtualedit=all")
+        self.keys("2", "0", "|")
+        self.wait_lua("return vim.fn.virtcol('.')", 20)
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+        self.assertEqual(["right.txt", 20, 16], self.lua(
+            "return {vim.fn.expand('%:t'), vim.fn.virtcol('.'), vim.fn.winsaveview().coladd}"))

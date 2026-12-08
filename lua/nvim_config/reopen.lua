@@ -39,6 +39,8 @@ local function win_state(win)
         cursor  = api.nvim_win_get_cursor(win),
         -- Cheaper than nvim_win_call(winsaveview).
         topline = vim.fn.line('w0', win),
+        -- Virtual columns past the line end ('virtualedit') live only in coladd.
+        coladd  = vim.fn.getcurpos(win)[4],
         width   = api.nvim_win_get_width(win),
         height  = api.nvim_win_get_height(win),
     }
@@ -372,7 +374,7 @@ local function apply_view(win, state)
     pcall(api.nvim_win_set_cursor, win, { row, state.cursor[2] })
     pcall(api.nvim_win_call, win, function()
         vim.fn.winrestview { topline = state.topline, lnum = row, col = state.cursor[2],
-            leftcol = state.leftcol }
+            coladd = state.coladd, leftcol = state.leftcol }
     end)
     -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.
     if state.winfixbuf then
