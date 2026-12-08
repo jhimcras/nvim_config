@@ -55,6 +55,24 @@ local function check_json(text)
     return nil, bad
 end
 
+-- jq replaces invalid UTF-8 bytes with U+FFFD, so reject them up front.
+-- Each valid multibyte sequence becomes one ASCII byte; any byte >= 0x80 left
+-- over is invalid (stray, overlong, surrogate or out-of-range sequence).
+local utf8_sequences = {
+    '[\194-\223][\128-\191]',
+    '\224[\160-\191][\128-\191]', '[\225-\236\238\239][\128-\191][\128-\191]',
+    '\237[\128-\159][\128-\191]',
+    '\240[\144-\191][\128-\191][\128-\191]', '[\241-\243][\128-\191][\128-\191][\128-\191]',
+    '\244[\128-\143][\128-\191][\128-\191]',
+}
+
+local function valid_utf8(text)
+    for _, sequence in ipairs(utf8_sequences) do
+        text = text:gsub(sequence, '.')
+    end
+    return not text:find('[\128-\255]')
+end
+
 -- Collect number literals outside strings, in document order, so jq output can
 -- be checked against the input (jq clamps exponents beyond double range).
 local function numbers(text)
@@ -105,6 +123,10 @@ end
 local function run_jq(args, line1, line2)
     local lines = vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false)
     local input = table.concat(lines, '\n')
+    if not valid_utf8(input) then
+        vim.notify('Invalid UTF-8 in JSON: buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
     local dup, bad = check_json(input)
     if dup then
         vim.notify('Duplicate JSON key "' .. dup .. '": buffer left unchanged', vim.log.levels.WARN)
