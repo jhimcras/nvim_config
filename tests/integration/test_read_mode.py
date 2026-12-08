@@ -203,6 +203,21 @@ class ReadModeRepeatAndSplit(TmuxCase):
         self.assertTrue(self.lua("return vim.w.read_mode_active == true"))
         self.assertFalse(self.lua("return vim.wo.relativenumber"))
 
+    def test_n_updates_cmdline_search_count(self):
+        self.file("note.txt", "alpha\nTRACEPOINT one\nbeta\nTRACEPOINT two\ngamma\n")
+        self.command("edit note.txt")
+        self.enter_read()
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "TRACEPOINT")
+        self.keys("Enter")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 2)
+        self.wait_screen("[1/2]")
+        self.keys("n")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)[1]", 4)
+        self.wait_screen("[2/2]")
+        self.assertNotIn("[1/2]", self.screen().splitlines()[-1])
+
 
 class ReadModeNohlsearch(TmuxCase):
     def test_nohlsearch_clears_read_search_highlight(self):

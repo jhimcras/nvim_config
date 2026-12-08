@@ -368,7 +368,11 @@ local function ensure_keymaps(buf)
                 backward = (vim.v.searchforward == 1) == (cmd == 'N'),
                 count = vim.v.count1,
             }
+            -- 'lazyredraw' drops the native "/pat [i/n]" echo of n/N run from a mapping.
+            local lazyredraw = vim.o.lazyredraw
+            vim.o.lazyredraw = false
             local ok, err = pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. cmd)
+            vim.o.lazyredraw = lazyredraw
             local pos = vim.api.nvim_win_get_cursor(win)
             if not ok then
                 -- Keep the READ view; report the boundary like native search.
