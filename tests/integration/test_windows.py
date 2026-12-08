@@ -378,3 +378,72 @@ class Windows(TmuxCase):
         self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
         self.assertEqual(["right.txt", 20, 16], self.lua(
             "return {vim.fn.expand('%:t'), vim.fn.virtcol('.'), vim.fn.winsaveview().coladd}"))
+
+    def test_reopen_restores_the_jumplist_position_for_ctrl_i(self):
+        for name in ("main", "first", "second"):
+            self.file(f"{name}.txt", "".join(f"{name} {i}\n" for i in range(1, 13)))
+        self.command("edit")
+        self.command("rightbelow vsplit first.txt")
+        self.command("clearjumps")
+        self.keys("4", "j")
+        self.wait_lua("return vim.fn.line('.')", 5)
+        self.command("edit second.txt")
+        self.keys("6", "j")
+        self.wait_lua("return vim.fn.line('.')", 7)
+        self.keys("C-o")
+        self.wait_lua("return vim.fn.expand('%:t')", "first.txt")
+        jumps = ("return {vim.fn.expand('%:t'), vim.fn.line('.'), vim.fn.getjumplist()[2], "
+                 "vim.tbl_map(function(j) return {vim.fn.fnamemodify(vim.fn.bufname(j.bufnr), ':t'), j.lnum} end, "
+                 "vim.fn.getjumplist()[1])}")
+        expected = ["first.txt", 5, 0, [["first.txt", 5], ["second.txt", 7]]]
+        self.assertEqual(expected, self.lua(jumps))
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(expected, self.lua(jumps))
+        win = self.lua("return vim.api.nvim_get_current_win()")
+        self.keys("C-i")
+        self.wait_lua("return vim.fn.expand('%:t')", "second.txt")
+        self.assertEqual([win, 7], self.lua(
+            "return {vim.api.nvim_get_current_win(), vim.fn.line('.')}"))
+
+    def test_reopen_restores_smoothscroll_offset_inside_wrapped_line(self):
+        self.file("right.txt", " ".join(f"segment-{i:03d}" for i in range(300)) + "\nend marker\n")
+        self.command("rightbelow vsplit right.txt")
+        self.command("setlocal wrap smoothscroll")
+        self.keys("g", "g", "C-e", "C-e", "C-e")
+        self.wait_lua("return vim.fn.winsaveview().skipcol > 0", True)
+        view = ("return {vim.fn.expand('%:t'), vim.fn.winsaveview().topline, "
+                "vim.fn.winsaveview().skipcol, vim.fn.winwidth(0)}")
+        before = self.lua(view)
+        self.assertEqual(1, before[1])
+        top = self.screen().splitlines()[1]
+        self.assertIn("segment-0", top)
+        self.assertNotIn("segment-000", top)
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(before, self.lua(view))
+        self.wait_screen(top)
+        self.assertEqual(top, self.screen().splitlines()[1])
+
+    def test_reopen_restores_window_local_winbar(self):
+        self.file("notes.txt", "notes\n")
+        self.command("edit notes.txt")
+        self.command("rightbelow vsplit")
+        self.command("setlocal winbar=RIGHT_REVIEW")
+        self.wait_screen("RIGHT_REVIEW")
+        right = self.lua("return vim.fn.winnr()")
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(["notes.txt", right, "RIGHT_REVIEW"], self.lua(
+            "return {vim.fn.expand('%:t'), vim.fn.winnr(), vim.wo.winbar}"))
+        self.assertEqual("", self.lua("return vim.wo[vim.fn.win_getid(1)].winbar"))
+        self.wait_screen("RIGHT_REVIEW")

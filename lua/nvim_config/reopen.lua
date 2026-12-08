@@ -44,16 +44,19 @@ local function win_state(win)
         width   = api.nvim_win_get_width(win),
         height  = api.nvim_win_get_height(win),
     }
-    -- leftcol is 0 under 'wrap'; only nowrap windows need the view call.
+    -- leftcol is 0 under 'wrap', and only 'smoothscroll' keeps a skipcol of its own;
+    -- only those windows need the view call.
     if not vim.wo[win].wrap then
         state.leftcol = api.nvim_win_call(win, function() return vim.fn.winsaveview().leftcol end)
+    elseif vim.wo[win].smoothscroll then
+        state.skipcol = api.nvim_win_call(win, function() return vim.fn.winsaveview().skipcol end)
     end
     state.matches = vim.fn.getmatches(win)
     api.nvim_win_call(win, function()
         -- Window-local directory (:lcd) decides how relative paths resolve.
         state.lcd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
         state.altbuf = vim.fn.bufnr('#')
-        state.jumps = vim.fn.getjumplist()[1]
+        state.jumps, state.jumpidx = unpack(vim.fn.getjumplist())
         state.arglist = vim.fn.arglistid()
         if state.arglist ~= 0 then
             state.args = vim.fn.argv()
@@ -62,6 +65,7 @@ local function win_state(win)
     end)
     state.diff = vim.wo[win].diff or nil
     state.winfixbuf = vim.wo[win].winfixbuf or nil
+    state.winbar = api.nvim_get_option_value('winbar', { win = win, scope = 'local' })
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
         -- filewinid ~= 0 marks a location list, owned by an origin window.
@@ -326,7 +330,7 @@ end
 
 -- A split copies the anchor's jumplist; rebuild the closed window's own with m'.
 -- Only loaded buffers are revisited, silently and keeping '#'; leaving the restored
--- buffer must not unload or wipe it. The position in the list is not restored.
+-- buffer must not unload or wipe it.
 local function restore_jumps(state)
     local cur = api.nvim_get_current_buf()
     local cursor = api.nvim_win_get_cursor(0)
@@ -337,14 +341,22 @@ local function restore_jumps(state)
         end
     end
     vim.cmd('clearjumps')
-    for _, jump in ipairs(state.jumps) do
+    local count, pos = 0, nil
+    for i, jump in ipairs(state.jumps) do
         local buf = jump.bufnr
         if buf == cur or (can_leave and api.nvim_buf_is_loaded(buf) and vim.bo[buf].bufhidden == '') then
             enter(buf)
             if pcall(api.nvim_win_set_cursor, 0, { jump.lnum, jump.col }) then
                 vim.cmd("normal! m'")
+                count = count + 1
+                if i == state.jumpidx + 1 then pos = count end
             end
         end
+    end
+    if pos and pos < count then
+        -- Back inside the list (after <C-o>). The cursor is on the last entry, which
+        -- <C-o> (\15) re-records before stepping back, so the list itself is unchanged.
+        vim.cmd('noautocmd normal! ' .. (count - pos) .. '\15')
     end
     enter(cur)
     api.nvim_win_set_cursor(0, cursor)
@@ -374,8 +386,10 @@ local function apply_view(win, state)
     pcall(api.nvim_win_set_cursor, win, { row, state.cursor[2] })
     pcall(api.nvim_win_call, win, function()
         vim.fn.winrestview { topline = state.topline, lnum = row, col = state.cursor[2],
-            coladd = state.coladd, leftcol = state.leftcol }
+            coladd = state.coladd, leftcol = state.leftcol, skipcol = state.skipcol }
     end)
+    -- A split copies the anchor's local winbar; '' falls back to the global value.
+    pcall(api.nvim_set_option_value, 'winbar', state.winbar, { win = win, scope = 'local' })
     -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.
     if state.winfixbuf then
         api.nvim_set_option_value('winfixbuf', true, { win = win, scope = 'local' })
