@@ -100,6 +100,129 @@ local function clear_search_highlight(win)
     end
 end
 
+-- Delimiter of the last typed / or ? search; the history entry omits it.
+local last_search_delim = nil
+
+-- Index just past the ']' closing a '[' collection that starts at s[i], or nil.
+local function skip_collection(s, i)
+    local j = i + 1
+    if s:sub(j, j) == '^' then j = j + 1 end
+    if s:sub(j, j) == ']' or s:sub(j, j) == '-' then j = j + 1 end
+    while j <= #s do
+        local c = s:sub(j, j)
+        if c == ']' then
+            return j + 1
+        elseif c == '\\' then
+            j = j + 2
+        elseif c == '[' and s:sub(j + 1, j + 1) == ':' then
+            local close = s:find(':]', j + 2, true)
+            j = close and close + 2 or j + 1
+        else
+            j = j + 1
+        end
+    end
+    return nil
+end
+
+-- Offset of the last search, parsed from its history entry the way Vim's
+-- do_search() does: {kind = 'line'|'end'|'start', off = n}. With ';' the last
+-- search command's offset is the one n/N reuse.
+local function last_search_offset()
+    local s = vim.fn.histget('/', -1)
+    local delim = last_search_delim or (vim.v.searchforward == 1 and '/' or '?')
+    local i = 1
+    while true do
+        while i <= #s and s:sub(i, i) ~= delim do
+            local c = s:sub(i, i)
+            if c == '\\' then
+                i = i + 2
+            elseif c == '[' then
+                i = skip_collection(s, i) or i + 1
+            else
+                i = i + 1
+            end
+        end
+        if i > #s then
+            return { kind = 'start', off = 0 }
+        end
+        i = i + 1
+        local res = { kind = 'start', off = 0 }
+        local c = s:sub(i, i)
+        if c:match('[%d+-]') then
+            res.kind = 'line'
+        elseif c == 'e' or c == 's' or c == 'b' then
+            res.kind = c == 'e' and 'end' or 'start'
+            i = i + 1
+        end
+        local num = s:match('^[+-]?%d+', i)
+        if num then
+            res.off = tonumber(num)
+            i = i + #num
+        elseif s:sub(i, i) == '+' or s:sub(i, i) == '-' then
+            res.off = s:sub(i, i) == '-' and -1 or 1
+            i = i + 1
+        end
+        local nxt = s:sub(i + 1, i + 1)
+        if s:sub(i, i) ~= ';' or (nxt ~= '/' and nxt ~= '?') then
+            return res
+        end
+        delim = nxt
+        i = i + 2
+    end
+end
+
+-- 0-based end-exclusive {line, start, end} of the match that a search landing
+-- at `pos` {line, col0} came from, undoing the search offset (/e, /s+1, /b-1,
+-- line offsets). Falls back to the first match at or after `pos`.
+local function find_match(buf, pos, pattern)
+    local off = last_search_offset()
+    local lnum, col = pos[1], pos[2]
+    local line = vim.api.nvim_buf_get_lines(buf, lnum - 1, lnum, false)[1]
+    if not line then
+        return nil
+    end
+    local target -- byte col the matched start (or last char) should sit at
+    if off.kind == 'line' then
+        local mline = lnum - off.off
+        local ok, ms = pcall(vim.fn.matchbufline, buf, pattern, mline, mline)
+        if ok and ms[1] then
+            return { mline - 1, ms[1].byteidx, ms[1].byteidx + #ms[1].text }
+        end
+    elseif off.off ~= 0 or off.kind == 'end' then
+        local ci = vim.fn.charidx(line, col) - off.off
+        if ci >= 0 and ci < vim.fn.strchars(line) then
+            target = vim.fn.byteidx(line, ci)
+        end
+    end
+    if target then
+        local ok, ms = pcall(vim.fn.matchbufline, buf, pattern, lnum, lnum)
+        local within
+        for _, m in ipairs(ok and ms or {}) do
+            local s, e = m.byteidx, m.byteidx + #m.text
+            local anchor = s
+            if off.kind == 'end' and e > s then
+                anchor = vim.fn.byteidx(line, vim.fn.charidx(line, e) - 1)
+            end
+            if anchor == target then
+                return { lnum - 1, s, e }
+            end
+            if not within and s <= target and target < e then
+                within = { lnum - 1, s, e }
+            end
+        end
+        if within then
+            return within
+        end
+        col = target
+    end
+    -- matchstrpos gives 0-based end-exclusive cols, usable for extmarks.
+    local ok, m = pcall(vim.fn.matchstrpos, line, pattern, col)
+    if ok and m[2] ~= -1 then
+        return { lnum - 1, m[2], m[3] }
+    end
+    return nil
+end
+
 -- Shared endpoint for /, n, N at `pos` {line, col0}: store the match as the n/N
 -- anchor, clamp the cursor column to 0, then center and highlight the match.
 local function resolve_match(win, pos)
@@ -115,17 +238,13 @@ local function resolve_match(win, pos)
 
     local pattern = vim.fn.getreg('/')
     if pattern ~= '' then
-        local line = vim.api.nvim_buf_get_lines(buf, pos[1] - 1, pos[1], false)[1]
-        if line then
-            -- matchstrpos gives 0-based end-exclusive cols, usable for extmarks.
-            local ok, m = pcall(vim.fn.matchstrpos, line, pattern, pos[2])
-            if ok and m[2] ~= -1 then
-                local hl_id = vim.api.nvim_buf_set_extmark(buf, search_ns, pos[1] - 1, m[2], {
-                    end_col = m[3],
-                    hl_group = 'IncSearch',
-                })
-                search_state[win].hl_id = hl_id
-            end
+        local m = find_match(buf, pos, pattern)
+        if m then
+            local hl_id = vim.api.nvim_buf_set_extmark(buf, search_ns, m[1], m[2], {
+                end_col = m[3],
+                hl_group = 'IncSearch',
+            })
+            search_state[win].hl_id = hl_id
         end
     end
     wrap_refresh(win)
@@ -366,6 +485,7 @@ function M.setup()
             if vim.v.event.abort then
                 return
             end
+            last_search_delim = vim.v.event.cmdtype
             local win = vim.api.nvim_get_current_win()
             if not M.is_active(win) then
                 return

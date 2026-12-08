@@ -157,6 +157,21 @@ class ReadModeRepeatAndSplit(TmuxCase):
         self.keys("n")
         self.wait_lua("return vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, 0, -1, {})[1][3]", 18)
 
+    def test_end_offset_search_highlights_landed_match(self):
+        self.file("main.txt", "start\nalpha needle beta needle gamma\nlater needle finish\n")
+        self.command("edit main.txt")
+        self.command("set hlsearch")
+        self.enter_read()
+        self.keys("/")
+        self.wait_lua("return vim.fn.getcmdtype()", "/")
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "needle/e")
+        self.keys("Enter")
+        mark = ("local m = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, "
+                "0, -1, {details = true})[1] return m and {m[2], m[3], m[4].end_col}")
+        self.wait_lua(mark, [1, 6, 12])
+        self.keys("n")
+        self.wait_lua(mark, [1, 18, 24])
+
     def test_split_from_read_window_gets_normal_options(self):
         self.file("note.txt", "a\nb\nc\n")
         self.file("side.txt", "1\n2\n3\n")
