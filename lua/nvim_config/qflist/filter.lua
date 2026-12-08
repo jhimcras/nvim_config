@@ -36,6 +36,8 @@ function M.clear_filter_chain(winid)
 end
 
 function M.setup()
+    local last_keep  -- the keep indices of the latest filter_list call
+
     -- hits: 0-based indices of items whose text matches; bufs: each item's
     -- bufnr (empty when no buffer name matches); named: bufnrs whose name
     -- matches. Returns the 0-based indices of the items to keep, in order.
@@ -49,6 +51,7 @@ function M.setup()
             local matches = hit[i] or (bufs[i + 1] ~= nil and by_name[bufs[i + 1]]) or false
             if matches ~= bang then keep[#keep + 1] = i end
         end
+        last_keep = keep
         return keep
     end
 
@@ -68,9 +71,11 @@ function M.setup()
     -- texts compiles the pattern once, and buffer names are matched once per
     -- buffer instead of once per item.
     -- `set` is a set*list() call up to its action; `what` adds keys to its
-    -- dict, evaluated before the call replaces the list.
+    -- dict, evaluated before the call replaces the list. Returns the 0-based
+    -- indices of the kept items in the original list.
     local function filter_list(get, set, pat, bang, what)
         local p = vim.fn.string(pat)
+        last_keep = nil
         vim.api.nvim_exec2(table.concat({
             'let s:flt_items = ' .. get,
             "let s:flt_texts = map(copy(s:flt_items), 'v:val.text')",
@@ -88,26 +93,31 @@ function M.setup()
             'call ' .. set .. "{'items': map(s:flt_keep, 's:flt_chunks[v:val / 256][v:val % 256]')" .. (what or '') .. '})',
             'unlet s:flt_items s:flt_texts s:flt_hits s:flt_named s:flt_bufs s:flt_keep s:flt_chunks',
         }, '\n'), {})
+        local keep = last_keep
+        last_keep = nil
+        return keep
     end
 
     local function strip_pat(raw) return raw:gsub('^/', ''):gsub('/$', '') end
 
     -- Like M.cfilter, for the current window's location list.
     function M.lfilter(term, bang, in_place)
+        local keep
         local winid = vim.api.nvim_get_current_win()
         -- Items belong to the file window (filewinid).
         local info = vim.fn.getloclist(winid, { filewinid = 0 })
         local owner = (info.filewinid and info.filewinid ~= 0) and info.filewinid or winid
         local get = 'getloclist(' .. owner .. ')'
         if in_place then
-            filter_list(get, 'setloclist(' .. owner .. ", [], 'r', ", term, bang)
+            keep = filter_list(get, 'setloclist(' .. owner .. ", [], 'r', ", term, bang)
         else
             local chain = filter_chains[list_id(winid)]
-            filter_list(get, 'setloclist(' .. owner .. ", [], ' ', ", term, bang,
+            keep = filter_list(get, 'setloclist(' .. owner .. ", [], ' ', ", term, bang,
                 ", 'title': getloclist(" .. owner .. ", {'title': 0}).title")
             filter_chains[list_id(winid)] = chain and vim.deepcopy(chain) or nil
         end
         record_filter(list_id(winid), term, bang)
+        return keep
     end
 
     local function handle_lfilter(opts)
@@ -117,15 +127,18 @@ function M.setup()
     -- As the built-in cfilter, :Cfilter pushes the result as a new list so
     -- :colder returns to the unfiltered one; it keeps the title and carries
     -- the filter chain over. in_place replaces the current list instead.
+    -- Returns the 0-based indices of the kept items in the original list.
     function M.cfilter(term, bang, in_place)
         local chain = filter_chains[vim.fn.getqflist({ id = 0 }).id]
+        local keep
         if in_place then
-            filter_list('getqflist()', "setqflist([], 'r', ", term, bang)
+            keep = filter_list('getqflist()', "setqflist([], 'r', ", term, bang)
         else
-            filter_list('getqflist()', "setqflist([], ' ', ", term, bang, ", 'title': getqflist({'title': 0}).title")
+            keep = filter_list('getqflist()', "setqflist([], ' ', ", term, bang, ", 'title': getqflist({'title': 0}).title")
             filter_chains[vim.fn.getqflist({ id = 0 }).id] = chain and vim.deepcopy(chain) or nil
         end
         record_filter(vim.fn.getqflist({ id = 0 }).id, term, bang)
+        return keep
     end
 
     local function handle_cfilter(opts)

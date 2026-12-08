@@ -166,23 +166,20 @@ function M.setup()
                 local winfo = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
                 local is_loclist = winfo.loclist == 1
                 local cur = vim.fn.line('.')
-                local re = vim.regex('\\v' .. word)
-                -- Fetching items as Lua dicts costs more than the filter itself, so
-                -- count the surviving items above the cursor from the list buffer's
-                -- "name|lnum col| text" lines instead.
-                local kept_above = 0
-                for _, line in ipairs(api.nvim_buf_get_lines(0, 0, cur - 1, false)) do
-                    local fname, text = line:match('^([^|]*)|[^|]*|(.*)$')
-                    if not (re:match_str(text or line) or (fname and re:match_str(fname))) then
-                        kept_above = kept_above + 1
-                    end
-                end
                 -- Deleting entries edits the list in place, like dd.
                 local filter = require'nvim_config.qflist.filter'
+                local keep
                 if is_loclist then
-                    filter.lfilter('\\v' .. word, true, true)
+                    keep = filter.lfilter('\\v' .. word, true, true)
                 else
-                    filter.cfilter('\\v' .. word, true, true)
+                    keep = filter.cfilter('\\v' .. word, true, true)
+                end
+                -- Line n shows item n; keep holds the surviving items' 0-based
+                -- indices in ascending order, so count those above the cursor.
+                local kept_above = 0
+                for _, i in ipairs(keep or {}) do
+                    if i >= cur - 1 then break end
+                    kept_above = kept_above + 1
                 end
                 local what = { id = 0, size = 0 }
                 local size = (is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)).size

@@ -259,3 +259,34 @@ class Grep(TmuxCase):
         self.keys("2", "G", "2", "d", "d")
         self.wait_lua("return #vim.fn.getloclist(0)", 1)
         self.assertEqual(1, self.lua("return vim.fn.getloclist(0, {idx=0}).idx"))
+
+    def check_diw_keeps_cursor_on_next_result(self, first, loclist):
+        for name, text in ((first, "needle first"), ("b.txt", "needle drop"),
+                           ("c.txt", "needle next"), ("d.txt", "needle later")):
+            self.file(name, text + "\n")
+        self.command("edit b.txt")
+        prefix, get = ("l", "vim.fn.getloclist(0)") if loclist else ("", "vim.fn.getqflist()")
+        self.command(f"{prefix}vimgrep /needle/ *.txt")
+        self.wait_lua(f"return #{get}", 4)
+        self.command(f"{prefix}open" if loclist else "copen")
+        self.wait_lua("return vim.bo.buftype", "quickfix")
+        names = ("local l={}; for _, i in ipairs(" + get + ") do "
+                 "l[#l+1]=vim.fn.fnamemodify(vim.fn.bufname(i.bufnr), ':t') end; return l")
+        self.assertEqual([first, "b.txt", "c.txt", "d.txt"], self.lua(names))
+        self.keys("g", "g", "j", "$")
+        self.wait_lua("return vim.fn.expand('<cword>')", "drop")
+        self.keys("d", "i", "w")
+        self.wait_lua(f"return #{get}", 2)
+        self.assertEqual(["c.txt", "d.txt"], self.lua(names))
+        self.assertEqual(1, self.lua("return vim.api.nvim_win_get_cursor(0)[1]"))
+        self.keys("Enter")
+        self.wait_lua("return vim.fn.expand('%:t')", "c.txt")
+
+    def test_diw_with_pipe_in_filename_keeps_cursor_on_next_quickfix_result(self):
+        self.check_diw_keeps_cursor_on_next_result("a|drop.txt", loclist=False)
+
+    def test_diw_with_plain_filename_keeps_cursor_on_next_quickfix_result(self):
+        self.check_diw_keeps_cursor_on_next_result("a-drop.txt", loclist=False)
+
+    def test_diw_with_pipe_in_filename_keeps_cursor_on_next_loclist_result(self):
+        self.check_diw_keeps_cursor_on_next_result("a|drop.txt", loclist=True)
