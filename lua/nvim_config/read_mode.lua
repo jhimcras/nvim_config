@@ -171,10 +171,42 @@ local function last_search_offset()
     end
 end
 
+-- A line offset lands at column 0, so the landing line can't tell which match
+-- on the matched line was used, nor (clamped at the buffer edge) which line.
+-- Replay the search from where it started (`search` = {from, backward, count})
+-- and keep the match only if its offset line is where the search landed.
+local function replay_line_search(win, pattern, search, off, lnum)
+    local p = vim.api.nvim_win_call(win, function()
+        local view = vim.fn.winsaveview()
+        vim.api.nvim_win_set_cursor(win, search.from)
+        local found
+        for _ = 1, search.count do
+            local ok, sp = pcall(vim.fn.searchpos, pattern, search.backward and 'b' or '')
+            found = ok and sp[1] > 0 and sp or nil
+            if not found then break end
+        end
+        vim.fn.winrestview(view)
+        return found
+    end)
+    local last = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(win))
+    if not p or math.min(math.max(p[1] + off, 1), last) ~= lnum then
+        return nil
+    end
+    local buf = vim.api.nvim_win_get_buf(win)
+    local ok, ms = pcall(vim.fn.matchbufline, buf, pattern, p[1], p[1])
+    for _, m in ipairs(ok and ms or {}) do
+        if m.byteidx == p[2] - 1 then
+            return { p[1] - 1, m.byteidx, m.byteidx + #m.text }
+        end
+    end
+    return nil
+end
+
 -- 0-based end-exclusive {line, start, end} of the match that a search landing
 -- at `pos` {line, col0} came from, undoing the search offset (/e, /s+1, /b-1,
 -- line offsets). Falls back to the first match at or after `pos`.
-local function find_match(buf, pos, pattern)
+local function find_match(win, pos, pattern, search)
+    local buf = vim.api.nvim_win_get_buf(win)
     local off = last_search_offset()
     local lnum, col = pos[1], pos[2]
     local line = vim.api.nvim_buf_get_lines(buf, lnum - 1, lnum, false)[1]
@@ -183,6 +215,10 @@ local function find_match(buf, pos, pattern)
     end
     local target -- byte col the matched start (or last char) should sit at
     if off.kind == 'line' then
+        local m = search and replay_line_search(win, pattern, search, off.off, lnum)
+        if m then
+            return m
+        end
         local mline = lnum - off.off
         local ok, ms = pcall(vim.fn.matchbufline, buf, pattern, mline, mline)
         if ok and ms[1] then
@@ -225,7 +261,8 @@ end
 
 -- Shared endpoint for /, n, N at `pos` {line, col0}: store the match as the n/N
 -- anchor, clamp the cursor column to 0, then center and highlight the match.
-local function resolve_match(win, pos)
+-- `search` {from, backward, count} describes the search that landed there.
+local function resolve_match(win, pos, search)
     if not vim.api.nvim_win_is_valid(win) then
         return
     end
@@ -238,7 +275,7 @@ local function resolve_match(win, pos)
 
     local pattern = vim.fn.getreg('/')
     if pattern ~= '' then
-        local m = find_match(buf, pos, pattern)
+        local m = find_match(win, pos, pattern, search)
         if m then
             local hl_id = vim.api.nvim_buf_set_extmark(buf, search_ns, m[1], m[2], {
                 end_col = m[3],
@@ -326,6 +363,11 @@ local function ensure_keymaps(buf)
                 -- (guarded: this fires CursorMoved)
                 pcall(vim.api.nvim_win_set_cursor, win, st.anchor)
             end
+            local search = {
+                from = vim.api.nvim_win_get_cursor(win),
+                backward = (vim.v.searchforward == 1) == (cmd == 'N'),
+                count = vim.v.count1,
+            }
             local ok, err = pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. cmd)
             local pos = vim.api.nvim_win_get_cursor(win)
             if not ok then
@@ -337,7 +379,7 @@ local function ensure_keymaps(buf)
             if ok then
                 -- Deferred so other CursorMoved handlers place highlights first.
                 vim.schedule(function()
-                    resolve_match(win, pos)
+                    resolve_match(win, pos, search)
                 end)
             end
         end
@@ -477,6 +519,16 @@ function M.setup()
         end,
     })
 
+    -- Where a typed search starts, before 'incsearch' moves the cursor.
+    local typed_search = nil
+    vim.api.nvim_create_autocmd('CmdlineEnter', {
+        group = group,
+        pattern = { '/', '?' },
+        callback = function()
+            typed_search = { from = vim.api.nvim_win_get_cursor(0), count = vim.v.count1 }
+        end,
+    })
+
     -- The jump lands after the cmdline closes; read the cursor a tick later.
     vim.api.nvim_create_autocmd('CmdlineLeave', {
         group = group,
@@ -486,6 +538,10 @@ function M.setup()
                 return
             end
             last_search_delim = vim.v.event.cmdtype
+            local search = typed_search
+            if search then
+                search.backward = last_search_delim == '?'
+            end
             local win = vim.api.nvim_get_current_win()
             if not M.is_active(win) then
                 return
@@ -502,7 +558,7 @@ function M.setup()
                 end
                 vim.v.errmsg = previous_error
                 if M.is_active(win) and vim.api.nvim_win_is_valid(win) then
-                    resolve_match(win, vim.api.nvim_win_get_cursor(win))
+                    resolve_match(win, vim.api.nvim_win_get_cursor(win), search)
                 end
             end)
         end,
