@@ -42,7 +42,6 @@ function M.setup()
         { 'tpope/vim-surround' },
         { 'stevearc/oil.nvim', config = require('nvim_config.plugins.oil').setup },
         { 'aklt/plantuml-syntax', cond = event({'FileType'}, {'plantuml'}) },
-        -- { 'will133/vim-dirdiff' },
         { 'junegunn/gv.vim', cond = command('GV'), requires = 'tpope/vim-fugitive' },
         { 'wincent/loupe', branch = 'main', config = require('nvim_config.plugins.misc').setup_loupe },
         { 'monkoose/matchparen.nvim', config = function() require'matchparen'.setup() end },
@@ -66,11 +65,7 @@ function M.setup()
         -- { 'catppuccin/nvim', config = SetColorsAndHighlighting },
 
         { 'norcalli/nvim-colorizer.lua' },
-        { vim.fn.expand('~/workspace/calendric.nvim'), config = function() require'calendric'.setup({
-            border_fade = 0.5,
-            round_corners = true,
-            week_start = 0,
-        }) end },
+        { 'jhimcras/calendric.nvim', config = require('nvim_config.plugins.calendric').setup },
     }
 
     if env.os.unix then
