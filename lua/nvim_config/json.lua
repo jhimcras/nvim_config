@@ -73,6 +73,35 @@ local function valid_utf8(text)
     return not text:find('[\128-\255]')
 end
 
+-- jq replaces an unpaired \uD800-\uDFFF escape with U+FFFD; return the first one.
+local function lone_surrogate(text)
+    local pos = 1
+    local in_string, high = false, nil
+    while pos <= #text do
+        local c = byte(text, pos)
+        if not in_string then
+            in_string = c == quote
+            pos = pos + 1
+        elseif c == escape then
+            local unit = text:match('^u(%x%x%x%x)', pos + 1)
+            local code = unit and tonumber(unit, 16) or 0
+            if code >= 0xDC00 and code <= 0xDFFF then
+                if not high then return '\\u' .. unit end
+                high = nil
+            else
+                if high then return high end
+                if code >= 0xD800 and code <= 0xDBFF then high = '\\u' .. unit end
+            end
+            pos = pos + (unit and 6 or 2)
+        else
+            if high then return high end
+            in_string = c ~= quote
+            pos = pos + 1
+        end
+    end
+    return high
+end
+
 -- Collect number literals outside strings, in document order, so jq output can
 -- be checked against the input (jq clamps exponents beyond double range).
 local function numbers(text)
@@ -125,6 +154,11 @@ local function run_jq(args, line1, line2)
     local input = table.concat(lines, '\n')
     if not valid_utf8(input) then
         vim.notify('Invalid UTF-8 in JSON: buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
+    local surrogate = lone_surrogate(input)
+    if surrogate then
+        vim.notify('Unpaired surrogate ' .. surrogate .. ' in JSON: buffer left unchanged', vim.log.levels.WARN)
         return
     end
     local dup, bad = check_json(input)

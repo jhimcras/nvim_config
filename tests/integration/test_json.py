@@ -48,3 +48,22 @@ class JsonPretty(TmuxCase):
         self.assertEqual("A한Z", json.loads(text)["label"])
         self.assertEqual(["{", '  "label": "A한Z"', "}"], text.splitlines())
         self.assertTrue(self.lua("return vim.bo.modified"))
+
+    def test_lone_low_surrogate_keeps_buffer_and_warns(self):
+        text = self.pretty('{"v":"\\uDC00"}')
+        self.assertEqual('{"v":"\\uDC00"}', text)
+        self.assertFalse(self.lua("return vim.bo.modified"))
+        self.assertIn("Unpaired surrogate \\uDC00 in JSON: buffer left unchanged",
+                      self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
+    def test_lone_high_surrogate_keeps_buffer_and_warns(self):
+        text = self.pretty('{"v":"\\uD83Dx","w":"\\\\uDC00"}')
+        self.assertEqual('{"v":"\\uD83Dx","w":"\\\\uDC00"}', text)
+        self.assertFalse(self.lua("return vim.bo.modified"))
+        self.assertIn("Unpaired surrogate \\uD83D in JSON: buffer left unchanged",
+                      self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
+    def test_surrogate_pair_kept_and_indented(self):
+        text = self.pretty('{"v":"\\uD83D\\uDE00","w":"\\\\uDC00"}')
+        self.assertEqual({"v": "\U0001F600", "w": "\\uDC00"}, json.loads(text))
+        self.assertTrue(self.lua("return vim.bo.modified"))
