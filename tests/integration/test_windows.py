@@ -447,3 +447,21 @@ class Windows(TmuxCase):
             "return {vim.fn.expand('%:t'), vim.fn.winnr(), vim.wo.winbar}"))
         self.assertEqual("", self.lua("return vim.wo[vim.fn.win_getid(1)].winbar"))
         self.wait_screen("RIGHT_REVIEW")
+
+    def test_reopen_restores_window_local_signcolumn(self):
+        self.command("setlocal signcolumn=no")
+        self.command("rightbelow vsplit")
+        self.command("setlocal signcolumn=yes:4")
+        info = "return {vim.fn.winnr(), vim.wo.signcolumn, vim.fn.getwininfo(vim.fn.win_getid())[1].textoff}"
+        right = self.lua(info)
+        left = self.lua("return {vim.wo[vim.fn.win_getid(1)].signcolumn, "
+                        "vim.fn.getwininfo(vim.fn.win_getid(1))[1].textoff}")
+        self.assertEqual("yes:4", right[1])
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(right, self.lua(info))
+        self.assertEqual(left, self.lua("return {vim.wo[vim.fn.win_getid(1)].signcolumn, "
+                                        "vim.fn.getwininfo(vim.fn.win_getid(1))[1].textoff}"))
