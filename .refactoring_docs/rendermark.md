@@ -51,7 +51,7 @@
 - `images=false`·`image.enabled` 임시 우회와 rendermark의 PlantUML 실행·임시 폴더·잡 관리는 제거했다. `plantuml.lua`는 `diagram.lua`로 바뀌었고 `blocks.lua`는 삭제했다.
 - markdown-oxide 전용 `complete/`, `actions.lua`, `rename.lua`와 cmp 등록은 제거했다. `plantuml-previewer.vim`·`open-browser.vim`도 제거하고 문법용 `plantuml-syntax`만 남겼다.
 - `diagram.preview`가 정식 설정이다. `plantuml.preview`는 한 번 경고하는 호환 별칭이다. 사용자 설정은 이미 새 키를 쓴다.
-- `init.lua`는 `diagnostics=true`, `render_on_open=true`, split 미리보기·`size=0.20`·`lifecycle='cursor'`를 사용한다. mdloom의 LSP 전용 버전 연결 후 coderunner 진단을 활성화했다.
+- `init.lua`는 `diagnostics=true`, `render_on_open=true`, split 미리보기·`size='fit'`(이미지 크기, 코드 블록은 가리지 않음)·`lifecycle='cursor'`를 사용한다. mdloom의 LSP 전용 버전 연결 후 coderunner 진단을 활성화했다.
 - `markdown.deco_langs()`는 setup 당시 렌더러 언어만 합친다. 나중에 로드한 워크스페이스 렌더러 언어는 코드 장식 제외 목록에 자동 반영되지 않는다.
 - 위키 이름은 문서 폴더를 먼저 찾고 프로젝트 루트에서 검색한다. 동일 거리의 동명 파일은 모호성 오류다. 숨김·`node_modules`·`target`·심볼릭 링크 폴더를 건너뛰며 항목 20,000개·깊이 8이 상한이다. 저장·`BufEnter`가 캐시를 무효화하며 파일 감시는 없다.
 - 실패 리비전은 이미지 경로·mtime·파일 크기·표시 크기다. 스크롤은 재시도 사유가 아니다. 파일·표시 크기 변경 또는 이미지 표시를 껐다 켜면 재시도한다. 새 실패가 있으면 같은 동기화에서 한 패스를 더 돌려 오류 박스를 그린다.

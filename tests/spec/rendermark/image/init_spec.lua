@@ -848,6 +848,10 @@ describe('preview_config (setup normalization)', function()
     assert.equals(0.5, cfg({ split = { size = 'half' } }).split.size)
   end)
 
+  it("keeps size = 'fit'", function()
+    assert.equals('fit', cfg({ split = { size = 'fit' } }).split.size)
+  end)
+
   it('falls back to right for an invalid position', function()
     assert.equals('right', cfg({ split = { position = 'sideways' } }).split.position)
   end)
@@ -889,6 +893,34 @@ describe('resolve_split_size', function()
     assert.equals(60, image.resolve_split_size(0, 120))
     assert.equals(60, image.resolve_split_size(-1, 120))
     assert.equals(60, image.resolve_split_size('nope', 120))
+  end)
+end)
+
+describe('fit_split_size', function()
+  local wide = { source_width = 600, source_height = 90 } -- 60x5 cells at 10x18px
+
+  it('takes the cells the image needs at full size', function()
+    assert.equals(60, image.fit_split_size(wide, true, 200, 40, 30, 10, 18))
+    assert.equals(5, image.fit_split_size(wide, false, 60, 100, 10, 10, 18))
+  end)
+
+  it('measures the image after scaling it into the cross extent', function()
+    local big = { source_width = 1000, source_height = 900 }
+    -- 25 rows = 450px of 900px: scale 0.5 -> 500px = 50 cols.
+    assert.equals(50, image.fit_split_size(big, true, 200, 25, 10, 10, 18))
+    -- 50 cols = 500px of 1000px: scale 0.5 -> 450px = 25 rows.
+    assert.equals(25, image.fit_split_size(big, false, 100, 50, 5, 10, 18))
+  end)
+
+  it('leaves the source window its block and the separator line', function()
+    -- room 80, block 30 wide: at most 80 - 30 - 1 = 49 cols.
+    assert.equals(49, image.fit_split_size({ source_width = 2000, source_height = 90 }, true, 80, 40, 30, 10, 18))
+    -- room 24, block 7 rows: at most 16 rows.
+    assert.equals(16, image.fit_split_size({ source_width = 100, source_height = 2000 }, false, 24, 200, 7, 10, 18))
+  end)
+
+  it('keeps at least one cell when the block fills the window', function()
+    assert.equals(1, image.fit_split_size(wide, true, 30, 40, 40, 10, 18))
   end)
 end)
 

@@ -179,6 +179,30 @@ function Module.new(M, state)
 
   local split_dir_map = { left = 'left', right = 'right', top = 'above', bottom = 'below' }
 
+  -- Pane cells for `size = 'fit'` (nil for other sizes or an unreadable image):
+  -- as much as `png` needs, leaving `win` room for the whole block (its widest
+  -- line plus the cursor past it, or all its rows). `taken`: cells an open
+  -- preview already holds beside `win`, separator included.
+  local function fit_split_cells(win, block, png, vertical, taken)
+    if state.preview_cfg.split.size ~= 'fit' then return nil end
+    local size = M.read_image_size(png)
+    if not (size and size.width and size.height) then return nil end
+    local keep = block.end_row - block.start_row + 1
+    if vertical then
+      local info = vim.fn.getwininfo(win)[1] or {}
+      keep = (tonumber(info.textoff) or 0) + 1
+      local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), block.start_row, block.end_row + 1, false)
+      local widest = 0
+      for _, line in ipairs(lines) do widest = math.max(widest, vim.fn.strdisplaywidth(line)) end
+      keep = keep + widest
+    end
+    local width, height = vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_height(win)
+    local room = (vertical and width or height) + (taken or 0)
+    local cross = vertical and height or width
+    return M.fit_split_size({ source_width = size.width, source_height = size.height }, vertical,
+      room, cross, keep, vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px)
+  end
+
   -- Open or reuse the preview split; shares the st.float slot (kind='split').
   local function diagram_open_split(buf, win, block, png)
     local st = diagram_state_for(buf)
@@ -212,6 +236,12 @@ function Module.new(M, state)
         pcall(vim.api.nvim_buf_set_lines, st.float.buf, 0, -1, false, { link })
         pcall(function() vim.bo[st.float.buf].modifiable = false end)
         st.float.path = png
+        local f = st.float
+        local held = f.vertical and vim.api.nvim_win_get_width(f.win) or vim.api.nvim_win_get_height(f.win)
+        local cells = vim.api.nvim_win_is_valid(win) and fit_split_cells(win, block, png, f.vertical, held + 1)
+        if cells then
+          pcall(f.vertical and vim.api.nvim_win_set_width or vim.api.nvim_win_set_height, f.win, cells)
+        end
       end
       stamp_source(st.float)
       pcall(function() vim.w[st.float.win].rendermark_diagram_preview_source = meta end)
@@ -228,7 +258,8 @@ function Module.new(M, state)
     local vertical = direction == 'vertical'
     local position = vertical and 'right' or 'bottom'
     local total = vertical and (tonumber(vim.o.columns) or 80) or (tonumber(vim.o.lines) or 24)
-    local size = M.resolve_split_size(state.preview_cfg.split.size, total)
+    local size = fit_split_cells(win, block, png, vertical)
+      or M.resolve_split_size(state.preview_cfg.split.size, total)
 
     local fbuf = vim.api.nvim_create_buf(false, true)
     vim.bo[fbuf].buftype = 'nofile'
@@ -257,7 +288,7 @@ function Module.new(M, state)
       pcall(vim.api.nvim_set_option_value, opt, val, { win = fwin })
     end
     pcall(function() vim.w[fwin].rendermark_diagram_preview_source = meta end)
-    st.float = { buf = fbuf, win = fwin, path = png, kind = 'split' }
+    st.float = { buf = fbuf, win = fwin, path = png, kind = 'split', vertical = vertical }
     stamp_source(st.float)
   end
 
@@ -388,7 +419,9 @@ function Module.new(M, state)
       if is_active then
         -- Keep the source raw and preview it (live render requested, debounced).
         if M.preview_active() and not st.dismissed_id then
-          if drawable then
+          -- Any last good image, even one whose newer render failed: an edit that
+          -- briefly breaks the syntax must not blink the preview off.
+          if type(item.path) == 'string' and item.path ~= '' then
             if state.preview_cfg.mode == 'split' then
               diagram_open_split(buf, active_win, item, item.path)
             else

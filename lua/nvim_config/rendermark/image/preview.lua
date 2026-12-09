@@ -10,7 +10,7 @@ function Module.new(M, state)
     auto = true,               -- open when the cursor enters a block
     split = {
       position = 'right',      -- 'left'|'right' (vertical) | 'top'|'bottom' (horizontal)
-      size = 0.5,              -- 'half' | fraction (<1) | absolute cells (>=1)
+      size = 0.5,              -- 'half' | 'fit' | fraction (<1) | absolute cells (>=1)
       lifecycle = 'cursor',    -- 'cursor' | 'persistent' (pane stays, keeps last diagram)
     },
   }
@@ -32,7 +32,7 @@ function Module.new(M, state)
     sp.position = pos
     sp.direction = (pos == 'left' or pos == 'right') and 'vertical' or 'horizontal'
     if sp.size == 'half' then sp.size = 0.5 end
-    if type(sp.size) ~= 'number' or sp.size <= 0 then sp.size = 0.5 end
+    if sp.size ~= 'fit' and (type(sp.size) ~= 'number' or sp.size <= 0) then sp.size = 0.5 end
     if sp.lifecycle ~= 'persistent' then sp.lifecycle = 'cursor' end
     return cfg
   end
@@ -51,6 +51,26 @@ function Module.new(M, state)
     if not n or n <= 0 then n = 0.5 end
     local cells = (n < 1) and math.floor(total * n + 0.5) or math.floor(n + 0.5)
     return math.max(1, math.min(total, cells))
+  end
+
+  -- Split `size = 'fit'`: the cells the image needs along the split axis once
+  -- scaled into `cross` (the pane's other extent), capped so the source window
+  -- keeps `keep` cells (its code block) out of `room` (both windows plus the
+  -- separator line).
+  function api.fit_split_size(image, vertical, room, cross, keep, cell_w, cell_h)
+    cell_w = math.max(1, tonumber(cell_w) or 10)
+    cell_h = math.max(1, tonumber(cell_h) or 18)
+    cross = math.max(1, tonumber(cross) or 1)
+    local iw = math.max(1, tonumber(image.source_width) or 1)
+    local ih = math.max(1, tonumber(image.source_height) or 1)
+    local need
+    if vertical then
+      need = math.ceil(iw * math.min(1, cross * cell_h / ih) / cell_w)
+    else
+      need = math.ceil(ih * math.min(1, cross * cell_w / iw) / cell_h)
+    end
+    local max = (tonumber(room) or 1) - (tonumber(keep) or 0) - 1
+    return math.max(1, math.min(need, max))
   end
 
   -- Fit an image into a 0-based cell rect { row, col, width, height }, centered.

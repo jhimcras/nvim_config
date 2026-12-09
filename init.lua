@@ -50,7 +50,7 @@ require'nvim_config.rendermark'.setup{
             auto = true,               -- open when the cursor enters a block
             split = {
                 -- position follows the window aspect: landscape -> right, portrait -> bottom
-                size      = 0.20,         -- 'half' | fraction (<1) | absolute cells (>=1)
+                size      = 'fit',        -- 'fit' (image size, never over the block) | 'half' | fraction (<1) | absolute cells (>=1)
                 lifecycle = 'cursor',    -- 'cursor' | 'persistent'
             },
         },

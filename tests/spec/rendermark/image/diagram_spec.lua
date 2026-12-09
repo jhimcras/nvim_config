@@ -221,6 +221,32 @@ describe('rendermark diagram items', function()
       end)
     end
 
+    it("sizes a 'fit' split to the image but never over the block", function()
+      local cfg = img.preview_config()
+      cfg.mode, cfg.auto, cfg.split.size = 'split', true, 'fit'
+      vim.cmd('only')
+      enter_block()
+      collect()
+      local previews = preview_windows()
+      assert.equals(1, #previews)
+      local pwin = previews[1].win
+      assert.equals(10, vim.api.nvim_win_get_width(pwin)) -- 100px at the default 10px cells
+      -- A wider render of the same block: the pane grows, but the source keeps
+      -- the widest block line ('```plantuml') plus the cursor past it.
+      local textoff = vim.fn.getwininfo(win)[1].textoff
+      local wide = tmpfile(bytes({
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 7, 208, 0, 0, 0, 50, -- 2000x50
+      }))
+      src.path = wide
+      img.refresh(buf)
+      collect()
+      assert.equals(pwin, preview_windows()[1].win)
+      local keep = textoff + #'```plantuml' + 1
+      assert.equals(vim.o.columns - keep - 1, vim.api.nvim_win_get_width(pwin))
+      assert.equals(keep, vim.api.nvim_win_get_width(win))
+    end)
+
     it('asks the provider for a live render once, after the 400 ms debounce', function()
       src.status, src.path = 'none', nil
       img.refresh(buf)
@@ -273,6 +299,31 @@ describe('rendermark diagram items', function()
       assert.equals(1, #preview_windows()) -- the stale image stays up
       vim.wait(600, function() return false end)
       assert.is_true(vim.api.nvim_buf_is_valid(buf))
+    end)
+
+    it('keeps the last good preview while an edit fails to render, then shows the new one', function()
+      enter_block()
+      collect()
+      assert.equals(1, #preview_windows())
+      -- Mid-edit: the new text is pending, then fails; the last success stays.
+      for _, status in ipairs({ 'pending', 'failed' }) do
+        src.status, src.stale, src.error = status, true, status == 'failed' and 'syntax error' or nil
+        img.refresh(buf)
+        local result, errors = collect()
+        assert.equals(0, #result)
+        assert.equals(0, #errors)
+        local previews = preview_windows()
+        assert.equals(1, #previews)
+        assert.equals(png, previews[1].meta.path)
+      end
+      -- The fixed text renders: the preview switches to the new image.
+      local fresh = tmpfile(PNG)
+      src.status, src.stale, src.error, src.path = 'ready', false, nil, fresh
+      img.refresh(buf)
+      collect()
+      local previews = preview_windows()
+      assert.equals(1, #previews)
+      assert.equals(fresh, previews[1].meta.path)
     end)
 
     it('does not preview a block under the cursor while the preview is hidden', function()
