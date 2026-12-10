@@ -143,6 +143,28 @@ describe('session.SaveSession', function()
         
         assert.is_true(status)
     end)
+
+    it('announces User SessionSavePre before mksession writes the file', function()
+        local session_path = vim.fn.stdpath('data') .. '/sessions/__test__save_pre'
+        local existed_at_pre
+        local id = vim.api.nvim_create_autocmd('User', {
+            pattern = 'SessionSavePre', once = true,
+            callback = function(args)
+                existed_at_pre = vim.fn.filereadable(args.data.path) == 1
+            end,
+        })
+        local original_notify = vim.notify
+        vim.notify = function() end
+        local previous_session = vim.v.this_session
+        local ok, err = pcall(session.SaveSession, '__test__save_pre')
+        vim.notify = original_notify
+        vim.v.this_session = previous_session
+        pcall(vim.api.nvim_del_autocmd, id)
+        assert(ok, err)
+        assert.is_false(existed_at_pre)
+        assert.equals(1, vim.fn.filereadable(session_path))
+        vim.fn.delete(session_path)
+    end)
 end)
 
 describe('launcher session highlights', function()

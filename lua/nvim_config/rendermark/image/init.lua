@@ -435,6 +435,27 @@ function M._init()
     end,
   })
 
+  -- Keep preview splits out of sessions: the session module announces a write
+  -- with User SessionSavePre; the splits come back once it is written.
+  local suspended_previews
+  vim.api.nvim_create_autocmd('User', {
+    group = autocmd_group, pattern = 'SessionSavePre',
+    callback = function() suspended_previews = M.diagram_suspend_previews() end,
+  })
+  vim.api.nvim_create_autocmd('SessionWritePost', {
+    group = autocmd_group,
+    callback = function()
+      local suspended = suspended_previews
+      suspended_previews = nil
+      if suspended and #suspended > 0 then
+        vim.schedule(function()
+          M.diagram_resume_previews(suspended)
+          M.schedule_image_sync()
+        end)
+      end
+    end,
+  })
+
   vim.api.nvim_create_autocmd(
     { 'CursorMoved', 'CursorMovedI' },
     { group = autocmd_group, callback = function()

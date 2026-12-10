@@ -221,6 +221,41 @@ describe('rendermark diagram items', function()
       end)
     end
 
+    it('keeps a preview split out of a session written after SessionSavePre, then reopens it', function()
+      local cfg = img.preview_config()
+      cfg.mode, cfg.auto = 'split', true
+      -- Window splits the session file rebuilds.
+      local function session_splits()
+        local path = vim.fn.tempname()
+        local this_session = vim.v.this_session
+        vim.cmd('mksession! ' .. vim.fn.fnameescape(path))
+        vim.v.this_session = this_session
+        local n = 0
+        for _, l in ipairs(vim.fn.readfile(path)) do
+          if l:match('^v?split$') then n = n + 1 end
+        end
+        vim.fn.delete(path)
+        return n
+      end
+      local without_preview = session_splits()
+      local ok, err = pcall(function()
+        img._init()
+        enter_block()
+        img.send_images()
+        img.send_images()
+        assert.equals(1, #preview_windows())
+        assert.equals(without_preview + 1, session_splits())
+
+        vim.api.nvim_exec_autocmds('User', { pattern = 'SessionSavePre' })
+        assert.equals(0, #preview_windows())
+        assert.equals(without_preview, session_splits())
+        assert.is_true(vim.wait(200, function() return #preview_windows() == 1 end))
+        assert.equals(png, preview_windows()[1].meta.path)
+      end)
+      pcall(vim.api.nvim_del_augroup_by_name, 'rendermark_image')
+      assert(ok, err)
+    end)
+
     it("sizes a 'fit' split to the image but never over the block", function()
       local cfg = img.preview_config()
       cfg.mode, cfg.auto, cfg.split.size = 'split', true, 'fit'

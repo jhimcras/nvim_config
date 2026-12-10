@@ -16,6 +16,8 @@ local function emit(event, action, path)
 end
 
 local function save_session(path)
+    -- Before lists.save: windows closed here (diagram previews) must not shift its window indexes.
+    emit('SessionSavePre', 'save', path)
     lists.save(path)
     vim.cmd('mksession! ' .. vim.fn.fnameescape(path))
 end

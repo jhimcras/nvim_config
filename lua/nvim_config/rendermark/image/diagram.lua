@@ -320,6 +320,32 @@ function Module.new(M, state)
     end
   end
 
+  -- mksession saves a preview split as a blank window: close the splits before
+  -- a session write and return what diagram_resume_previews reopens after it.
+  function api.diagram_suspend_previews()
+    local suspended = {}
+    for buf, st in pairs(diagram_states) do
+      local f = st.float
+      if f and f.kind == 'split' then
+        suspended[#suspended + 1] = { buf = buf, win = f.source_win, path = f.path,
+          block = { start_row = f.start_row, end_row = f.end_row } }
+        diagram_close_float(st)
+      end
+    end
+    return suspended
+  end
+
+  function api.diagram_resume_previews(suspended)
+    for _, s in ipairs(suspended or {}) do
+      local st = diagram_states[s.buf]
+      if st and not st.float and state.preview_cfg.mode == 'split' and M.preview_active()
+          and vim.api.nvim_buf_is_valid(s.buf) and s.win and vim.api.nvim_win_is_valid(s.win)
+          and vim.api.nvim_win_get_buf(s.win) == s.buf then
+        diagram_open_split(s.buf, s.win, s.block, s.path)
+      end
+    end
+  end
+
   -- Block under the cursor, in the focused source window only.
   local function diagram_active_block(buf, items)
     local cur = vim.api.nvim_get_current_win()
