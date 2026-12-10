@@ -465,3 +465,39 @@ class Windows(TmuxCase):
         self.assertEqual(right, self.lua(info))
         self.assertEqual(left, self.lua("return {vim.wo[vim.fn.win_getid(1)].signcolumn, "
                                         "vim.fn.getwininfo(vim.fn.win_getid(1))[1].textoff}"))
+
+    def test_reopen_keeps_window_fixed_height(self):
+        self.file("main.txt", "".join(f"main {i}\n" for i in range(1, 101)))
+        self.file("reference.txt", "".join(f"reference {i}\n" for i in range(1, 101)))
+        self.command("edit")
+        self.command("setlocal nowinfixheight")
+        self.command("belowright 6split reference.txt")
+        self.command("setlocal winfixheight")
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(["reference.txt", 2, True, 6], self.lua(
+            "return {vim.fn.expand('%:t'), vim.fn.winnr(), vim.wo.winfixheight, "
+            "vim.api.nvim_win_get_height(0)}"))
+        self.assertFalse(self.lua("return vim.wo[vim.fn.win_getid(1)].winfixheight"))
+        self.keys("C-w", "=")
+        self.wait_lua("return vim.api.nvim_win_get_height(0)", 6)
+
+    def test_reopen_keeps_window_local_spell(self):
+        self.file("review.txt", "This is a sentennce for review.\n")
+        self.command("edit review.txt")
+        self.command("setlocal nospell")
+        self.command("rightbelow vsplit")
+        self.command("setlocal spell spelllang=en")
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual([2, True], self.lua("return {vim.fn.winnr(), vim.wo.spell}"))
+        self.assertFalse(self.lua("return vim.wo[vim.fn.win_getid(1)].spell"))
+        self.keys("g", "g", "0", "]", "s")
+        self.wait_lua("return vim.api.nvim_win_get_cursor(0)", [1, 10])
+        self.assert_no_errors()

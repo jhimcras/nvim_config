@@ -67,6 +67,9 @@ local function win_state(win)
     state.winfixbuf = vim.wo[win].winfixbuf or nil
     state.winbar = api.nvim_get_option_value('winbar', { win = win, scope = 'local' })
     state.signcolumn = api.nvim_get_option_value('signcolumn', { win = win, scope = 'local' })
+    state.winfixheight = vim.wo[win].winfixheight
+    state.winfixwidth = vim.wo[win].winfixwidth
+    state.spell = vim.wo[win].spell
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
         -- filewinid ~= 0 marks a location list, owned by an origin window.
@@ -393,6 +396,10 @@ local function apply_view(win, state)
     pcall(api.nvim_set_option_value, 'winbar', state.winbar, { win = win, scope = 'local' })
     -- Likewise its 'signcolumn', which would shift the text by the anchor's sign width.
     pcall(api.nvim_set_option_value, 'signcolumn', state.signcolumn, { win = win, scope = 'local' })
+    -- It also copies 'spell' and the size locks; set the locks after the sizes above.
+    for _, name in ipairs { 'spell', 'winfixheight', 'winfixwidth' } do
+        pcall(api.nvim_set_option_value, name, state[name], { win = win, scope = 'local' })
+    end
     -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.
     if state.winfixbuf then
         api.nvim_set_option_value('winfixbuf', true, { win = win, scope = 'local' })
