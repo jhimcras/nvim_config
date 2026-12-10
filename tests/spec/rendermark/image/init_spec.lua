@@ -648,6 +648,61 @@ describe('compute_preview_placement', function()
     assert.equals(1, place.row)
     assert.equals(21, place.col)
   end)
+
+  it('shrinks a preview too big for every side into the largest free side', function()
+    local img = fresh_image()
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+      'intro',
+      'more intro',
+      'still intro',
+      '```plantuml',
+      '@startuml',
+      'class Test1',
+      'class Base',
+      'class Test2',
+      'Base <-- Test1',
+      '@enduml',
+      '```',
+    })
+
+    local old_block_height = img.diagram_block_span
+    img.set_diagram_source(H.fence_source())
+    local old_screenpos = img.safe_screenpos
+    local old_columns = vim.o.columns
+    local old_lines = vim.o.lines
+    local old_cmdheight = vim.o.cmdheight
+
+    -- Block on screen rows 5..12 (0-based), columns 6..20; 23 usable rows.
+    img.diagram_block_span = function() return 8 end
+    img.safe_screenpos = function(_, lnum, col)
+      return { row = lnum + 2, col = 7 + col - 1, curscol = 7 + col - 1, endcol = 7 + col - 1 }
+    end
+    vim.o.columns = 80
+    vim.o.lines = 24
+    vim.o.cmdheight = 1
+
+    local ps = { buf = buf, win = 1000, w = { wincol = 1, textoff = 6 }, start_row = 3 }
+    -- Editor-fit 80x12 cells: taller than the space above (5) and below (10),
+    -- wider than the space left (6) and right (59) of the block.
+    local place = img.compute_preview_placement(ps, { source_width = 4000, source_height = 1000 }, 10, 18)
+    -- Fits whole below the block: the priority placement is unchanged.
+    local small = img.compute_preview_placement(ps, { source_width = 400, source_height = 100 }, 10, 18)
+
+    img.diagram_block_span = old_block_height
+    img.safe_screenpos = old_screenpos
+    vim.o.columns = old_columns
+    vim.o.lines = old_lines
+    vim.o.cmdheight = old_cmdheight
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+
+    -- Below (80x10 cells) beats above (80x5), right (59x23) and left (6x23).
+    assert.is_truthy(place)
+    assert.same({ row = 13, col = 6, width = 72, height = 10, disp_w = 720, disp_h = 180 }, place)
+    assert.is_false(place.row <= 12 and 5 < place.row + place.height)
+
+    assert.same({ row = 13, col = 6, width = 40, height = 6, disp_w = 400, disp_h = 100 }, small)
+  end)
 end)
 
 describe('image backend', function()

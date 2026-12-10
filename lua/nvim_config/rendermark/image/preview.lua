@@ -157,17 +157,17 @@ function Module.new(M, state)
     local cols = math.max(1, tonumber(vim.o.columns) or 1)
     local rows = math.max(1, (tonumber(vim.o.lines) or 1) - (tonumber(vim.o.cmdheight) or 0))
 
-    -- Shrink to fit the editor (aspect preserving), then round up to whole cells.
+    -- Shrink to fit `avail_w` x `avail_h` cells (aspect preserving), then round
+    -- up to whole cells.
     local iw = math.max(1, tonumber(image.source_width) or 1)
     local ih = math.max(1, tonumber(image.source_height) or 1)
-    local scale = math.min(1, (cols * cell_w) / iw, (rows * cell_h) / ih)
-    local disp_w = math.max(1, math.floor(iw * scale))
-    local disp_h = math.max(1, math.floor(ih * scale))
-    local pw = math.max(1, math.min(cols, math.ceil(disp_w / cell_w)))
-    local ph = math.max(1, math.min(rows, math.ceil(disp_h / cell_h)))
-
-    local function fits_cols(c) return c >= 0 and c + pw <= cols end
-    local function fits_rows(r) return r >= 0 and r + ph <= rows end
+    local function size_for(avail_w, avail_h)
+      local scale = math.min(1, (avail_w * cell_w) / iw, (avail_h * cell_h) / ih)
+      local dw = math.max(1, math.floor(iw * scale))
+      local dh = math.max(1, math.floor(ih * scale))
+      return math.max(1, math.min(avail_w, math.ceil(dw / cell_w))),
+        math.max(1, math.min(avail_h, math.ceil(dh / cell_h))), dw, dh
+    end
     local code_obstacles = {}
     if type(M.diagram_items) == 'function' then
       for _, block in ipairs(M.diagram_items(src_buf) or {}) do
@@ -196,36 +196,58 @@ function Module.new(M, state)
       end
     end
 
-    local function avoids_code_blocks(r, c)
-      local bottom = r + ph - 1
-      local right = c + pw - 1
-      for _, ob in ipairs(code_obstacles) do
-        local row_overlap = r <= ob.bottom and ob.top <= bottom
-        local col_overlap = c <= ob.right and ob.left <= right
-        if row_overlap and col_overlap then return false end
+    -- Origin of a pw x ph preview on `side` of the block, or nil when it leaves
+    -- the editor or covers a code block.
+    local function place_on(side, pw, ph)
+      local r, c
+      if side == 'top' then
+        r, c = block_top - ph, math.min(block_left, cols - pw)
+      elseif side == 'bottom' then
+        r, c = block_bottom + 1, math.min(block_left, cols - pw)
+      elseif side == 'left' then
+        r, c = math.min(block_top, rows - ph), block_left - pw
+      else
+        r, c = math.min(block_top, rows - ph), block_right + 1
       end
-      return true
+      if r < 0 or r + ph > rows or c < 0 or c + pw > cols then return nil end
+      for _, ob in ipairs(code_obstacles) do
+        local row_overlap = r <= ob.bottom and ob.top <= r + ph - 1
+        local col_overlap = c <= ob.right and ob.left <= c + pw - 1
+        if row_overlap and col_overlap then return nil end
+      end
+      return r, c
     end
 
-    local top_r, top_c = block_top - ph, math.min(block_left, cols - pw)
-    local bot_r, bot_c = block_bottom + 1, top_c
-    local left_c, left_r = block_left - pw, math.min(block_top, rows - ph)
-    local right_c, right_r = block_right + 1, left_r
-
-    local fr, fc
-    if fits_rows(top_r) and fits_cols(top_c) and avoids_code_blocks(top_r, top_c) then
-      fr, fc = top_r, top_c
-    elseif fits_rows(bot_r) and fits_cols(bot_c) and avoids_code_blocks(bot_r, bot_c) then
-      fr, fc = bot_r, bot_c
-    elseif fits_cols(left_c) and fits_rows(left_r) and avoids_code_blocks(left_r, left_c) then
-      fr, fc = left_r, left_c
-    elseif fits_cols(right_c) and fits_rows(right_r) and avoids_code_blocks(right_r, right_c) then
-      fr, fc = right_r, right_c
-    else
-      return nil
+    local sides = { 'top', 'bottom', 'left', 'right' }
+    -- Whole (editor-fit) size: the first side, in priority order, that holds it.
+    local pw, ph, disp_w, disp_h = size_for(cols, rows)
+    for _, side in ipairs(sides) do
+      local r, c = place_on(side, pw, ph)
+      if r then
+        return { row = r, col = c, width = pw, height = ph, disp_w = disp_w, disp_h = disp_h }
+      end
     end
 
-    return { row = fr, col = fc, width = pw, height = ph, disp_w = disp_w, disp_h = disp_h }
+    -- Too big for every side: shrink into each side's free space and keep the
+    -- largest (the earlier side on a tie).
+    local room = {
+      top = { cols, block_top },
+      bottom = { cols, rows - block_bottom - 1 },
+      left = { block_left, rows },
+      right = { cols - block_right - 1, rows },
+    }
+    local best
+    for _, side in ipairs(sides) do
+      local aw, ah = room[side][1], room[side][2]
+      if aw >= 1 and ah >= 1 then
+        local w, h, dw, dh = size_for(aw, ah)
+        local r, c = place_on(side, w, h)
+        if r and (not best or dw * dh > best.disp_w * best.disp_h) then
+          best = { row = r, col = c, width = w, height = h, disp_w = dw, disp_h = dh }
+        end
+      end
+    end
+    return best
   end
 
   -- Move/resize the carrier float; last geometry is cached to avoid a set_config loop.
