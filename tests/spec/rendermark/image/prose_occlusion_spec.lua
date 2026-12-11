@@ -5,7 +5,7 @@ describe('image prose slots do not request GUI link occlusion', function()
   local old_img, old_backend, old_module, old_globals, path, payload
 
   before_each(function()
-    old_img = vim.ui.img
+    old_img = package.loaded['neopp.img']
     old_backend = rawget(_G, '__rendermark_image_backend')
     old_module = package.loaded['nvim_config.rendermark.image']
     old_globals = {}
@@ -14,7 +14,7 @@ describe('image prose slots do not request GUI link occlusion', function()
     package.loaded['nvim_config.rendermark.image'] = nil
     image = require('nvim_config.rendermark.image')
     payload = {}
-    vim.ui.img = {
+    package.loaded['neopp.img'] = {
       set = function(id, p, opts) payload[id] = { path = p, opts = opts } end,
       del = function(id) payload[id] = nil end,
     }
@@ -36,7 +36,7 @@ describe('image prose slots do not request GUI link occlusion', function()
   after_each(function()
     vim.cmd('tabclose!')
     vim.fn.delete(path)
-    vim.ui.img = old_img
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_backend)
     package.loaded['nvim_config.rendermark.image'] = old_module
     for _, key in ipairs(globals) do vim.g[key] = old_globals[key] end

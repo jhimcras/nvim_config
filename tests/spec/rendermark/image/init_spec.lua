@@ -725,16 +725,14 @@ describe('image backend', function()
   end)
 
   it('keeps live ids across backend instances so reloads can delete stale images', function()
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
 
     local calls = {}
-    vim.ui = {
-      img = {
-        set = function(id) calls[#calls + 1] = 'set:' .. id end,
-        del = function(id) calls[#calls + 1] = 'del:' .. id end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id) calls[#calls + 1] = 'set:' .. id end,
+      del = function(id) calls[#calls + 1] = 'del:' .. id end,
     }
 
     local first = image_backend.new({})
@@ -742,23 +740,21 @@ describe('image backend', function()
     local second = image_backend.new({})
     second.apply_payload({})
 
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
 
     assert.same({ 'set:old', 'del:old' }, calls)
   end)
 
   it('delete_image removes an id from the live set immediately', function()
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
 
     local calls = {}
-    vim.ui = {
-      img = {
-        set = function(id) calls[#calls + 1] = 'set:' .. id end,
-        del = function(id) calls[#calls + 1] = 'del:' .. id end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id) calls[#calls + 1] = 'set:' .. id end,
+      del = function(id) calls[#calls + 1] = 'del:' .. id end,
     }
 
     local b = image_backend.new({})
@@ -766,7 +762,7 @@ describe('image backend', function()
     b.delete_image('preview:old')
     b.apply_payload({})
 
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
 
     assert.same({ 'set:preview:old', 'del:preview:old' }, calls)
@@ -1145,19 +1141,17 @@ describe('partially visible diagram block rendering', function()
     0, 0, 0, 100,                     -- height = 100
   })
 
-  -- Fresh module with a fake vim.ui.img and a stubbed diagram PNG (`dim` overrides).
+  -- Fresh module with a fake neopp.img and a stubbed diagram PNG (`dim` overrides).
   local function setup_e2e(outro, height, dim)
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     local img = fresh_image()
     local store = {}
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end,
-        get = function(id) return store[id] end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
+      del = function(id) store[id] = nil end,
+      get = function(id) return store[id] end,
     }
     dim = dim or { data = TALL_PNG, w = 100, h = 600 }
     local buf = make_buf(outro)
@@ -1178,7 +1172,7 @@ describe('partially visible diagram block rendering', function()
     local function teardown()
       pcall(vim.api.nvim_win_close, win, true)
       pcall(vim.api.nvim_buf_delete, buf, { force = true })
-      vim.ui = old_ui
+      package.loaded['neopp.img'] = old_img
       rawset(_G, '__rendermark_image_backend', old_store)
     end
     return img, buf, win, store, teardown
@@ -1233,8 +1227,8 @@ describe('partially visible diagram block rendering', function()
     scroll(win, 0)
     local old_schedule = vim.schedule
     local scheduled, sets = {}, 0
-    local old_set = vim.ui.img.set
-    vim.ui.img.set = function(...)
+    local old_set = package.loaded['neopp.img'].set
+    package.loaded['neopp.img'].set = function(...)
       sets = sets + 1
       return old_set(...)
     end
@@ -1378,16 +1372,14 @@ describe('partially visible diagram block rendering', function()
   end)
 
   it('emits nothing for an image link fully scrolled past the margin', function()
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     local img = fresh_image()
     local store = {}
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
+      del = function(id) store[id] = nil end,
     }
     local png = tmpfile(PNG)
     local lines = { 'intro', '![alt](' .. png .. ')' }
@@ -1415,7 +1407,7 @@ describe('partially visible diagram block rendering', function()
     end
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
   end)
 end)
@@ -1433,19 +1425,17 @@ describe('partially visible inline image link rendering', function()
     0, 0, 2, 88,                      -- height = 600
   })
 
-  -- Fresh module with a fake vim.ui.img; one image link in a `height`-row split.
+  -- Fresh module with a fake neopp.img; one image link in a `height`-row split.
   local function setup_e2e(outro, height)
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     local img = fresh_image()
     local store = {}
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end,
-        get = function(id) return store[id] end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
+      del = function(id) store[id] = nil end,
+      get = function(id) return store[id] end,
     }
     local png = tmpfile(TALL_PNG)
     local lines = {}
@@ -1462,7 +1452,7 @@ describe('partially visible inline image link rendering', function()
     local function teardown()
       pcall(vim.api.nvim_win_close, win, true)
       pcall(vim.api.nvim_buf_delete, buf, { force = true })
-      vim.ui = old_ui
+      package.loaded['neopp.img'] = old_img
       rawset(_G, '__rendermark_image_backend', old_store)
     end
     return img, buf, win, store, teardown
@@ -1619,17 +1609,15 @@ describe('same buffer in multiple windows', function()
   end
 
   it('draws the image once per window (distinct per-window ids)', function()
-    local old_ui = vim.ui
+    local old_img = package.loaded['neopp.img']
     local old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     local img = fresh_image()
     local store = {}
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end,
-        get = function(id) return store[id] end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
+      del = function(id) store[id] = nil end,
+      get = function(id) return store[id] end,
     }
     local buf = make_buf()
     local png = tmpfile(TALL_PNG)
@@ -1666,7 +1654,7 @@ describe('same buffer in multiple windows', function()
     pcall(vim.api.nvim_win_close, win2, true)
     pcall(vim.api.nvim_win_close, win1, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
   end)
 end)

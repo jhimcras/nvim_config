@@ -4,7 +4,7 @@ vim.g.is_testing = true
 vim.o.lines = 100
 vim.o.columns = 160
 local counts = { set = 0, del = 0, mark = 0, clear = 0, redraw = 0 }
-vim.ui.img = { set = function() counts.set = counts.set + 1 end, del = function() counts.del = counts.del + 1 end }
+package.loaded['neopp.img'] = { set = function() counts.set = counts.set + 1 end, del = function() counts.del = counts.del + 1 end }
 vim.g.neopp_channel = 1
 vim.rpcnotify = function(_, event) if event == 'force_redraw' then counts.redraw = counts.redraw + 1 end end
 for key, name in pairs({ mark = 'nvim_buf_set_extmark', clear = 'nvim_buf_clear_namespace' }) do

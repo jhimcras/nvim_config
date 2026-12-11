@@ -15,8 +15,17 @@ function Backend.new(host)
 
   function self.mark_changed() dirty = true end
 
+  -- neopp's own image API, installed at UI attach as `package.loaded['neopp.img']`:
+  -- set(id, path, opts) with pixel placement. Not vim.ui.img, which since Nvim 0.13
+  -- is a builtin with another contract (PNG bytes, cell positions).
+  local function provider()
+    return package.loaded['neopp.img'] or state.stub
+  end
+  self.provider = provider
+
   function self.img_available()
-    return vim.ui and vim.ui.img and type(vim.ui.img.set) == 'function'
+    local img = provider()
+    return type(img) == 'table' and type(img.set) == 'function'
   end
 
   function self.is_active()
@@ -36,8 +45,7 @@ function Backend.new(host)
 
   function self.install_terminal_stub()
     if not stub_requested() then return end
-    vim.ui = vim.ui or {}
-    vim.ui.img = {
+    state.stub = {
       set = function(id, path, opts) state.stub_store[id] = { path = path, opts = opts } end,
       get = function(id) return state.stub_store[id] end,
       del = function(id) state.stub_store[id] = nil end,
@@ -49,15 +57,16 @@ function Backend.new(host)
   -- the sync. `set` fails when it raises or returns `false`; a failed entry is
   -- not retried until its revision changes (see `revision`).
   local function safe_set(id, path, opts)
-    local ok, ret, err = pcall(vim.ui.img.set, id, path, opts)
+    local ok, ret, err = pcall(provider().set, id, path, opts)
     if ok and ret ~= false then return true end
     local msg = ok and (err ~= nil and tostring(err) or 'returned false') or tostring(ret)
-    vim.notify_once('rendermark: vim.ui.img.set failed for ' .. tostring(path) .. ': ' .. msg, vim.log.levels.WARN)
+    vim.notify_once('rendermark: image set failed for ' .. tostring(path) .. ': ' .. msg, vim.log.levels.WARN)
     return false
   end
 
   local function safe_del(id)
-    if type(vim.ui.img.del) == 'function' then pcall(vim.ui.img.del, id) end
+    local del = provider().del
+    if type(del) == 'function' then pcall(del, id) end
   end
 
   -- What a failure depends on: the file (mtime, size) and the size it is shown

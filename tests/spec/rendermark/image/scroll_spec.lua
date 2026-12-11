@@ -1,5 +1,5 @@
 describe('tall body image scrolling', function()
-  local img, buf, win, path, store, old_ui, old_backend, group
+  local img, buf, win, path, store, old_img, old_backend, group
 
   local function sync()
     img.send_images()
@@ -24,15 +24,15 @@ describe('tall body image scrolling', function()
   end
 
   before_each(function()
-    old_ui, old_backend = vim.ui, rawget(_G, '__rendermark_image_backend')
+    old_img, old_backend = package.loaded['neopp.img'], rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     package.loaded['nvim_config.rendermark.image'] = nil
     img = require('nvim_config.rendermark.image')
     store = {}
-    vim.ui = { img = {
+    package.loaded['neopp.img'] = {
       set = function(id, _, opts) store[id] = opts end,
       del = function(id) store[id] = nil end,
-    } }
+    }
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px = 10, 20
     path = vim.fn.tempname() .. '.png'
     local f = assert(io.open(path, 'wb'))
@@ -62,7 +62,7 @@ describe('tall body image scrolling', function()
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.wait(30)
     vim.fn.delete(path)
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_backend)
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px = nil, nil
     package.loaded['nvim_config.rendermark.image'] = nil

@@ -56,11 +56,11 @@ describe('image differential updates', function()
   end)
 
   it('sends only changed images and redraws only after changes', function()
-    local old_ui, old_rpc, old_channel = vim.ui, vim.rpcnotify, vim.g.neopp_channel
+    local old_img, old_rpc, old_channel = package.loaded['neopp.img'], vim.rpcnotify, vim.g.neopp_channel
     local old_state = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     local sets, deletes, redraws = 0, 0, 0
-    vim.ui = { img = { set = function() sets = sets + 1 end, del = function() deletes = deletes + 1 end } }
+    package.loaded['neopp.img'] = { set = function() sets = sets + 1 end, del = function() deletes = deletes + 1 end }
     vim.g.neopp_channel = 1
     vim.rpcnotify = function() redraws = redraws + 1 end
     local b = backend.new({})
@@ -75,7 +75,7 @@ describe('image differential updates', function()
     b.clear_all_images(); b.notify_redraw()
     b.apply_payload({ payload[1] }); b.notify_redraw()
     local final = { sets, deletes, redraws }
-    vim.ui, vim.rpcnotify, vim.g.neopp_channel = old_ui, old_rpc, old_channel
+    package.loaded['neopp.img'], vim.rpcnotify, vim.g.neopp_channel = old_img, old_rpc, old_channel
     rawset(_G, '__rendermark_image_backend', old_state)
     assert.same({ 2, 0, 1 }, unchanged)
     assert.same({ 3, 0, 2 }, changed)

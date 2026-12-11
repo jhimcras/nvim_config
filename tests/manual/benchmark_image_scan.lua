@@ -14,7 +14,7 @@ if vim.env.IMAGE_BENCH_BASELINE then vim.opt.rtp:prepend(vim.env.IMAGE_BENCH_BAS
 vim.g.is_testing = true
 vim.o.lines = 100
 vim.o.columns = 160
-vim.ui.img = { set = function() end, del = function() end }
+package.loaded['neopp.img'] = { set = function() end, del = function() end }
 vim.g.neopp_channel = 1
 vim.rpcnotify = function() end
 local image = require('nvim_config.rendermark.image')

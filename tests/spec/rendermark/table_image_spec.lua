@@ -32,9 +32,9 @@ describe('images inside rendered tables', function()
 
     before_each(function()
         vim.cmd('enew!')
-        old_img, old_screenpos = vim.ui.img, image.safe_screenpos
+        old_img, old_screenpos = package.loaded['neopp.img'], image.safe_screenpos
         payload = {}
-        vim.ui.img = {
+        package.loaded['neopp.img'] = {
             set = function(id, p, opts) payload[id] = { path = p, opts = opts } end,
             del = function(id) payload[id] = nil end,
         }
@@ -54,7 +54,7 @@ describe('images inside rendered tables', function()
         vim.w.read_mode_active = nil
         wrap.disable(0)
         image.safe_screenpos = old_screenpos
-        vim.ui.img = old_img
+        package.loaded['neopp.img'] = old_img
         vim.g.neopp_images_enabled = nil
         vim.g.neopp_cell_width_px = nil
         vim.g.neopp_cell_height_px = nil

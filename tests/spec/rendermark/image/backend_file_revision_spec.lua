@@ -1,14 +1,14 @@
 local Backend = require('nvim_config.rendermark.image.backend')
 
 describe('image backend file revisions', function()
-  local old_ui, old_state, backend, path, calls, entry
+  local old_img, old_state, backend, path, calls, entry
 
   before_each(function()
-    old_ui, old_state = vim.ui, rawget(_G, '__rendermark_image_backend')
+    old_img, old_state = package.loaded['neopp.img'], rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     calls = 0
     -- An asynchronous decode rejection still returns success to Lua.
-    vim.ui = { img = { set = function() calls = calls + 1 end, del = function() end } }
+    package.loaded['neopp.img'] = { set = function() calls = calls + 1 end, del = function() end }
     backend = Backend.new({})
     path = vim.fn.tempname()
     vim.fn.writefile({ 'broken' }, path, 'b')
@@ -16,7 +16,7 @@ describe('image backend file revisions', function()
   end)
 
   after_each(function()
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_state)
     vim.fn.delete(path)
   end)
@@ -49,7 +49,7 @@ describe('image backend file revisions', function()
   it('clears revisions with and without an available provider', function()
     for _, available in ipairs({ true, false }) do
       backend.apply_payload({ entry })
-      if not available then vim.ui = {} end
+      if not available then package.loaded['neopp.img'] = nil end
       backend.clear_all_images()
       assert.same({}, rawget(_G, '__rendermark_image_backend').entry_revisions)
     end

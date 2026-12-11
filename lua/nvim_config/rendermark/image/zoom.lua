@@ -3,7 +3,7 @@
 --
 -- Deliberately outside the body pipeline (send_images / reservations / payload):
 -- it draws no extmarks in the document and allocates no document space. It talks
--- to vim.ui.img directly with its own ids (`rendermark:zoom:<buf>`), which are not
+-- to the image provider directly with its own ids (`rendermark:zoom:<buf>`), which are not
 -- in the backend's live set, so a body sync can neither delete nor re-add them.
 local scan = require('nvim_config.rendermark.image.scan')
 local docindex = require('nvim_config.rendermark.image.docindex')
@@ -110,7 +110,8 @@ function Module.new(M, state)
   end
 
   local function img_del(id)
-    if type(vim.ui.img.del) == 'function' then pcall(vim.ui.img.del, id) end
+    local del = backend.provider().del
+    if type(del) == 'function' then pcall(del, id) end
   end
 
   local function hide(z)
@@ -169,9 +170,9 @@ function Module.new(M, state)
       M.draw_stub_preview_box(z.buf, place, z.path, rect)
     end
 
-    local ok, err = pcall(vim.ui.img.set, z.id, z.path, opts)
+    local ok, err = pcall(backend.provider().set, z.id, z.path, opts)
     if not ok then
-      vim.notify_once('rendermark: vim.ui.img.set failed: ' .. tostring(err), vim.log.levels.WARN)
+      vim.notify_once('rendermark: image set failed: ' .. tostring(err), vim.log.levels.WARN)
       return
     end
     z.last, z.shown = opts, true
@@ -221,7 +222,7 @@ function Module.new(M, state)
     win = (win and win ~= 0) and win or vim.api.nvim_get_current_win()
     local buf = vim.api.nvim_win_get_buf(win)
     if not backend.img_available() then
-      notify('no image backend (vim.ui.img): cannot open the image')
+      notify('no image backend (neopp): cannot open the image')
       return nil
     end
     if vim.g.neopp_images_enabled == false then

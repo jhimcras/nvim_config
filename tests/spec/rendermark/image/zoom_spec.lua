@@ -1,4 +1,4 @@
--- :RendermarkImageOpen - an image enlarged in its own tab. A fake vim.ui.img
+-- :RendermarkImageOpen - an image enlarged in its own tab. A fake neopp.img
 -- records set/del; nothing here draws or measures a screen (no redraw).
 local H = require('tests.spec.rendermark.image.helpers')
 
@@ -24,7 +24,7 @@ end
 
 describe('rendermark image zoom', function()
   local img, dir, buf, win, store, sets, dels, notes
-  local old_ui, old_backend, old_notify, old_g
+  local old_img, old_backend, old_notify, old_g
 
   -- 1-based byte column of the first `needle` in the line, as a 0-based cursor column.
   local function col_of(line, needle) return (line:find(needle, 1, true)) - 1 end
@@ -42,7 +42,7 @@ describe('rendermark image zoom', function()
   end
 
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_backend = rawget(_G, '__rendermark_image_backend')
     old_notify = vim.notify
     old_g = { w = vim.g.neopp_cell_width_px, h = vim.g.neopp_cell_height_px, en = vim.g.neopp_images_enabled }
@@ -50,12 +50,10 @@ describe('rendermark image zoom', function()
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px, vim.g.neopp_images_enabled = 10, 20, nil
     store, sets, dels, notes = {}, {}, {}, {}
     vim.notify = function(msg, level) notes[#notes + 1] = { msg = msg, level = level } end
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) sets[#sets + 1] = id; store[id] = { path = path, opts = opts } end,
-        del = function(id) dels[#dels + 1] = id; store[id] = nil end,
-        get = function(id) return store[id] end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) sets[#sets + 1] = id; store[id] = { path = path, opts = opts } end,
+      del = function(id) dels[#dels + 1] = id; store[id] = nil end,
+      get = function(id) return store[id] end,
     }
     img = fresh_image()
     dir = vim.fn.tempname()
@@ -77,7 +75,7 @@ describe('rendermark image zoom', function()
     assert.same({}, img.zoom_list())
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     vim.notify = old_notify
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_backend)
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px, vim.g.neopp_images_enabled = old_g.w, old_g.h, old_g.en
     vim.fn.delete(dir, 'rf')
@@ -517,7 +515,7 @@ describe('rendermark image zoom', function()
     end)
 
     it('says so without an image backend', function()
-      vim.ui = {}
+      package.loaded['neopp.img'] = nil
       set_doc({ '![a](a.png)' }, 'doc.md')
       assert.is_nil(img.zoom_open(win))
       assert.matches('no image backend', last_note())
@@ -532,7 +530,7 @@ describe('rendermark image zoom', function()
     end)
 
     it('does not fail when the provider rejects the image', function()
-      vim.ui.img.set = function() error('no terminal support') end
+      package.loaded['neopp.img'].set = function() error('no terminal support') end
       set_doc({ '![a](a.png)' }, 'doc.md')
       assert.has_no.errors(function() img.zoom_open(win) end)
       assert.equals(2, #vim.api.nvim_list_tabpages())
@@ -570,7 +568,7 @@ describe('rendermark image zoom', function()
     end)
 
     it('exists without a backend and explains itself', function()
-      vim.ui = {}
+      package.loaded['neopp.img'] = nil
       img.setup({})
       assert.equals(2, vim.fn.exists(':RendermarkImageOpen'))
       vim.cmd('RendermarkImageOpen')

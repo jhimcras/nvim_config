@@ -1,4 +1,4 @@
--- rendermark.image: a provider that refuses an image (vim.ui.img.set raises or
+-- rendermark.image: a provider that refuses an image (neopp.img.set raises or
 -- returns false) keeps the reserved rows and shows the display-failure text there.
 -- Rendering is verified through extmarks only (no redraw under --headless).
 
@@ -28,7 +28,7 @@ local function touch(path, seconds)
 end
 
 describe('an image the provider refuses', function()
-  local old_ui, old_store, old_notify_once, img, buf, win, dir
+  local old_img, old_store, old_notify_once, img, buf, win, dir
   local calls, dels, mode, store, warnings
 
   -- mode: 'ok' | 'throw' | 'false' | function(id, path, opts) -> 'ok' | 'throw' | 'false'
@@ -40,7 +40,7 @@ describe('an image the provider refuses', function()
   end
 
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_store = rawget(_G, '__rendermark_image_backend')
     old_notify_once = vim.notify_once
     rawset(_G, '__rendermark_image_backend', nil)
@@ -53,13 +53,13 @@ describe('an image the provider refuses', function()
       seen[msg] = true
       warnings[#warnings + 1] = { msg, level }
     end
-    vim.ui = { img = {
+    package.loaded['neopp.img'] = {
       set = function(id, path, opts)
         calls[#calls + 1] = path
         return behave(id, path, opts)
       end,
       del = function(id) dels[#dels + 1] = id; store[id] = nil end,
-    } }
+    }
     dir = vim.fn.tempname()
     vim.fn.mkdir(dir, 'p')
     write(dir .. '/pic.png', png_200x120())
@@ -69,7 +69,7 @@ describe('an image the provider refuses', function()
   after_each(function()
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     vim.notify_once = old_notify_once
     rawset(_G, '__rendermark_image_backend', old_store)
     package.loaded['nvim_config.rendermark.image'] = nil
@@ -396,7 +396,7 @@ describe('an image the provider refuses', function()
   describe('with the terminal stub', function()
     it('replaces the stub box by the error text without changing the rows', function()
       -- A provider-less terminal: the stub is installed and then made to fail.
-      vim.ui = {}
+      package.loaded['neopp.img'] = nil
       rawset(_G, '__rendermark_image_backend', nil)
       package.loaded['nvim_config.rendermark.image'] = nil
       vim.g.rendermark_img_stub = true
@@ -404,9 +404,10 @@ describe('an image the provider refuses', function()
       img.setup({})
       vim.g.rendermark_img_stub = nil
       assert.is_true(img._stub_active)
-      local stub_set = vim.ui.img.set
+      local stub = rawget(_G, '__rendermark_image_backend').stub
+      local stub_set = stub.set
       local fail = false
-      vim.ui.img.set = function(...)
+      stub.set = function(...)
         calls[#calls + 1] = select(2, ...)
         if fail then error('refused') end
         return stub_set(...)

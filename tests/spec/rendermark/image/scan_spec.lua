@@ -317,19 +317,19 @@ describe('collecting markdown images', function()
 end)
 
 describe('rendering reference images', function()
-  local old_ui, old_store, old_screenpos, img, store, buf, win, dir
+  local old_img, old_store, old_screenpos, img, store, buf, win, dir
 
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     package.loaded['nvim_config.rendermark.image'] = nil
     img = require('nvim_config.rendermark.image')
     store = {}
-    vim.ui = { img = {
+    package.loaded['neopp.img'] = {
       set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
       del = function(id) store[id] = nil end,
-    } }
+    }
     dir = vim.fn.tempname()
     vim.fn.mkdir(dir, 'p')
     write(dir .. '/pic.png', PNG)
@@ -338,7 +338,7 @@ describe('rendering reference images', function()
   after_each(function()
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
     package.loaded['nvim_config.rendermark.image'] = nil
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px = nil, nil
@@ -413,10 +413,10 @@ describe('rendering reference images', function()
 end)
 
 describe('a failing image provider', function()
-  local old_ui, old_store, img, buf, dir
+  local old_img, old_store, img, buf, dir
 
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     package.loaded['nvim_config.rendermark.image'] = nil
@@ -434,7 +434,7 @@ describe('a failing image provider', function()
   after_each(function()
     vim.cmd('close')
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
     package.loaded['nvim_config.rendermark.image'] = nil
     vim.fn.delete(dir, 'rf')
@@ -442,7 +442,7 @@ describe('a failing image provider', function()
 
   it('raises no error and does not retry the same entry', function()
     local calls = 0
-    vim.ui = { img = { set = function() calls = calls + 1; error('no image support') end, del = function() end } }
+    package.loaded['neopp.img'] = { set = function() calls = calls + 1; error('no image support') end, del = function() end }
     for _ = 1, 4 do
       assert.has_no.errors(function() img.send_images() end)
       vim.wait(20)
@@ -450,40 +450,59 @@ describe('a failing image provider', function()
     assert.equals(1, calls)
   end)
 
-  it('tolerates a provider without del and a bare vim.ui.img', function()
-    vim.ui = { img = { set = function() end } }
+  it('tolerates a provider without del and a provider without set', function()
+    package.loaded['neopp.img'] = { set = function() end }
     assert.has_no.errors(function() img.send_images() end)
     vim.api.nvim_buf_set_lines(buf, 0, 1, false, { 'no image' })
     assert.has_no.errors(function() img.send_images() end)
-    vim.ui = { img = {} }
+    package.loaded['neopp.img'] = {}
     assert.has_no.errors(function() img.send_images() end)
     assert.has_no.errors(function() vim.api.nvim_exec_autocmds('SafeState', {}) end)
   end)
 end)
 
 describe('terminal stub switch', function()
-  local old_ui, old_env, old_g
+  local old_img, old_env, old_g, old_store
 
   before_each(function()
-    old_ui, old_env, old_g = vim.ui, vim.env.RENDERMARK_IMG_STUB, vim.g.rendermark_img_stub
-    vim.ui = {}
+    old_img, old_env, old_g = package.loaded['neopp.img'], vim.env.RENDERMARK_IMG_STUB, vim.g.rendermark_img_stub
+    old_store = rawget(_G, '__rendermark_image_backend')
+    package.loaded['neopp.img'] = nil
     vim.g.rendermark_img_stub = nil
   end)
   after_each(function()
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
+    rawset(_G, '__rendermark_image_backend', old_store)
     vim.env.RENDERMARK_IMG_STUB = old_env
     vim.g.rendermark_img_stub = old_g
   end)
 
   local function installed(value, via_global)
-    vim.ui = {}
+    package.loaded['neopp.img'] = nil
+    rawset(_G, '__rendermark_image_backend', nil)
     vim.env.RENDERMARK_IMG_STUB = nil
     vim.g.rendermark_img_stub = nil
     if via_global then vim.g.rendermark_img_stub = value else vim.env.RENDERMARK_IMG_STUB = value end
     local host = {}
-    require('nvim_config.rendermark.image.backend').new(host).install_terminal_stub()
-    return host._stub_active == true and vim.ui.img ~= nil
+    local backend = require('nvim_config.rendermark.image.backend').new(host)
+    backend.install_terminal_stub()
+    return host._stub_active == true and backend.img_available()
   end
+
+  it('ignores the builtin vim.ui.img of Nvim 0.13 (another contract) and leaves it alone', function()
+    local old_ui_img = rawget(vim.ui, 'img')
+    local builtin = { set = function() error('opts: expected table, got string') end, get = function() end, del = function() end }
+    rawset(vim.ui, 'img', builtin)
+    local ok, err = pcall(function()
+      rawset(_G, '__rendermark_image_backend', nil)
+      local backend = require('nvim_config.rendermark.image.backend').new({})
+      assert.is_false(backend.img_available())
+      assert.is_true(installed('1'))
+      assert.equals(builtin, vim.ui.img)
+    end)
+    rawset(vim.ui, 'img', old_ui_img)
+    assert(ok, err)
+  end)
 
   it('turns on for RENDERMARK_IMG_STUB=1 and vim.g.rendermark_img_stub', function()
     assert.is_true(installed('1'))
@@ -501,10 +520,10 @@ describe('terminal stub switch', function()
   it('is never installed over a real provider', function()
     vim.env.RENDERMARK_IMG_STUB = '1'
     local real = { set = function() end, del = function() end }
-    vim.ui = { img = real }
+    package.loaded['neopp.img'] = real
     local host = {}
     require('nvim_config.rendermark.image.backend').new(host).install_terminal_stub()
-    assert.equals(real, vim.ui.img)
+    assert.equals(real, package.loaded['neopp.img'])
     assert.is_nil(host._stub_active)
   end)
 end)

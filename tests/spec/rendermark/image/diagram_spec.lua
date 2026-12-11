@@ -36,21 +36,19 @@ local START, END = 1, 5
 
 describe('rendermark diagram items', function()
   local img, src, buf, win, png, store, sets
-  local old_ui, old_backend
+  local old_img, old_backend
   local restore_timer
 
-  -- Fresh module, fake vim.ui.img that counts `set`, and one window on `buf`.
+  -- Fresh module, fake neopp.img that counts `set`, and one window on `buf`.
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_backend = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     store, sets = {}, 0
-    vim.ui = {
-      img = {
-        set = function(id, path, opts) sets = sets + 1; store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end,
-        get = function(id) return store[id] end,
-      },
+    package.loaded['neopp.img'] = {
+      set = function(id, path, opts) sets = sets + 1; store[id] = { path = path, opts = opts } end,
+      del = function(id) store[id] = nil end,
+      get = function(id) return store[id] end,
     }
     img = fresh_image()
     png = tmpfile(PNG)
@@ -75,7 +73,7 @@ describe('rendermark diagram items', function()
     pcall(img.diagram_cleanup_buf, buf)
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_backend)
   end)
 
@@ -556,7 +554,7 @@ describe('rendermark diagram items', function()
 
     it('is not applied when diagram.hide_when_exported is false, and defaults to true', function()
       below({ link })
-      vim.ui = old_ui -- no image backend: setup only reads the options
+      package.loaded['neopp.img'] = old_img -- no image backend: setup only reads the options
       img.setup({ diagram = { hide_when_exported = false } })
       assert.equals(1, #(collect()))
       img.setup({ diagram = { preview = { auto = true } } })
@@ -648,10 +646,10 @@ describe('rendermark diagram items', function()
       assert.is_true(#vim.api.nvim_buf_get_extmarks(buf, ns, { END + 1, 0 }, { -1, -1 }, {}) > 0)
 
       -- Without the option the block is drawn as well (both images, reservations for both).
-      vim.ui = old_ui
+      package.loaded['neopp.img'] = old_img
       img.setup({ diagram = { hide_when_exported = false } })
-      vim.ui = { img = { set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
-        del = function(id) store[id] = nil end, get = function(id) return store[id] end } }
+      package.loaded['neopp.img'] = { set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
+        del = function(id) store[id] = nil end, get = function(id) return store[id] end }
       img.refresh(buf)
       img.send_images()
       img.send_images()
@@ -712,7 +710,7 @@ describe('rendermark diagram items', function()
     end)
 
     it('prefers diagram.preview and accepts plantuml.preview with a one-line warning', function()
-      vim.ui = old_ui -- no image backend: setup only reads the options
+      package.loaded['neopp.img'] = old_img -- no image backend: setup only reads the options
       local warnings = {}
       vim.notify_once = function(msg, level) warnings[#warnings + 1] = { msg, level } end
       img.setup({ diagram = { preview = { auto = false } } })

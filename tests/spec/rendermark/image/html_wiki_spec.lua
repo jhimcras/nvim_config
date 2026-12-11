@@ -396,19 +396,19 @@ describe('HTML and wiki images in a document', function()
 end)
 
 describe('rendering HTML and wiki images', function()
-  local old_ui, old_store, img, store, buf, win, dir
+  local old_img, old_store, img, store, buf, win, dir
 
   before_each(function()
-    old_ui = vim.ui
+    old_img = package.loaded['neopp.img']
     old_store = rawget(_G, '__rendermark_image_backend')
     rawset(_G, '__rendermark_image_backend', nil)
     package.loaded['nvim_config.rendermark.image'] = nil
     img = require('nvim_config.rendermark.image')
     store = {}
-    vim.ui = { img = {
+    package.loaded['neopp.img'] = {
       set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
       del = function(id) store[id] = nil end,
-    } }
+    }
     dir = vim.fs.normalize(vim.fn.tempname())
     vim.fn.mkdir(dir .. '/.git', 'p')
     write(dir .. '/docs/pic.png')
@@ -419,7 +419,7 @@ describe('rendering HTML and wiki images', function()
     pcall(vim.api.nvim_del_augroup_by_name, 'rendermark_image')
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_store)
     package.loaded['nvim_config.rendermark.image'] = nil
     wikisearch.min_age_ms = 2000

@@ -1,18 +1,18 @@
 local H = require('tests.spec.rendermark.image.helpers')
 
 describe('image visibility in closed folds', function()
-  local old_ui, old_state, old_cells, img, buf, win, dir, store
+  local old_img, old_state, old_cells, img, buf, win, dir, store
 
   before_each(function()
-    old_ui, old_state = vim.ui, rawget(_G, '__rendermark_image_backend')
+    old_img, old_state = package.loaded['neopp.img'], rawget(_G, '__rendermark_image_backend')
     old_cells = { vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px }
     rawset(_G, '__rendermark_image_backend', nil)
     package.loaded['nvim_config.rendermark.image'] = nil
     store = {}
-    vim.ui = { img = {
+    package.loaded['neopp.img'] = {
       set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
       del = function(id) store[id] = nil end,
-    } }
+    }
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px = 10, 20
     img = require('nvim_config.rendermark.image')
     dir = vim.fn.tempname()
@@ -31,7 +31,7 @@ describe('image visibility in closed folds', function()
   after_each(function()
     pcall(vim.api.nvim_win_close, win, true)
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    vim.ui = old_ui
+    package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_state)
     vim.g.neopp_cell_width_px, vim.g.neopp_cell_height_px = unpack(old_cells)
     package.loaded['nvim_config.rendermark.image'] = nil

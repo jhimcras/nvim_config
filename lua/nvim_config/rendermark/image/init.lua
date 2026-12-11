@@ -362,7 +362,7 @@ function M.setup(opts)
   if backend.img_available() then
     M._init()
   else
-    -- neopp installs vim.ui.img after config load; wait for NeoppReady.
+    -- neopp installs its image API (neopp.img) at UI attach, after config load; wait for NeoppReady.
     vim.api.nvim_create_autocmd('User', {
       pattern = 'NeoppReady', once = true,
       callback = function() M._init() end,

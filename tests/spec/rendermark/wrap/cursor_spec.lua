@@ -179,9 +179,9 @@ describe('wrap cursor refresh', function()
 
     it('resyncs images only when a row height changed', function()
         local image = require('nvim_config.rendermark.image')
-        local old_img, old_sync = vim.ui.img, image.schedule_image_sync
+        local old_img, old_sync = package.loaded['neopp.img'], image.schedule_image_sync
         local syncs = 0
-        vim.ui.img = { set = function() end, del = function() end }
+        package.loaded['neopp.img'] = { set = function() end, del = function() end }
         vim.g.neopp_images_enabled = true
         image.schedule_image_sync = function() syncs = syncs + 1 end
         local ok, err = pcall(function()
@@ -195,7 +195,7 @@ describe('wrap cursor refresh', function()
             -- Short rows keep their height; the long row 3 unwraps and wraps again.
             assert.are.same({ 0, 1, 1, 2, 2 }, counts)
         end)
-        vim.ui.img, image.schedule_image_sync = old_img, old_sync
+        package.loaded['neopp.img'], image.schedule_image_sync = old_img, old_sync
         vim.g.neopp_images_enabled = nil
         assert(ok, err)
     end)

@@ -128,15 +128,14 @@ describe('markdown glue', function()
 end)
 
 describe('markdown glue with the real modules', function()
-    local root, buf, win, png, store, saved_ui, saved_backend, saved_image, saved_glue, img, notify
+    local root, buf, win, png, store, saved_img, saved_backend, saved_image, saved_glue, img, notify
 
     before_each(function()
-        saved_ui, saved_backend = vim.ui.img, rawget(_G, '__rendermark_image_backend')
+        saved_img, saved_backend = package.loaded['neopp.img'], rawget(_G, '__rendermark_image_backend')
         saved_image, saved_glue = package.loaded[IMAGE], package.loaded['nvim_config.markdown']
         rawset(_G, '__rendermark_image_backend', nil)
         store = {}
-        -- Only swap vim.ui.img: the default statusline calls vim.ui.progress_status.
-        vim.ui.img = {
+                package.loaded['neopp.img'] = {
             set = function(id, path, opts) store[id] = { path = path, opts = opts } end,
             del = function(id) store[id] = nil end,
             get = function(id) return store[id] end,
@@ -168,7 +167,7 @@ describe('markdown glue with the real modules', function()
         vim.fn.delete(require('nvim_config.coderunner.cache').paths(root).dir, 'rf')
         vim.fn.delete(root, 'rf')
         vim.notify = notify
-        vim.ui.img = saved_ui
+        package.loaded['neopp.img'] = saved_img
         rawset(_G, '__rendermark_image_backend', saved_backend)
         package.loaded[IMAGE], package.loaded['nvim_config.markdown'] = saved_image, saved_glue
     end)
