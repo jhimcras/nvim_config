@@ -16,6 +16,17 @@ local burst_base = nil -- #stack when the current burst began
 local scheduled = false
 local discarding = false -- closing a half-built restore; not a user close
 
+-- Window-local options, which a split copies from the anchor instead of the closed window.
+-- 'diff' and 'winfixbuf' are restored on their own; 'scroll' follows the height.
+local WIN_OPTIONS = {}
+for name, info in pairs(api.nvim_get_all_options_info()) do
+    if info.scope == 'win' and not ({ diff = true, winfixbuf = true, scroll = true })[name] then
+        WIN_OPTIONS[#WIN_OPTIONS + 1] = name
+    end
+end
+-- The size locks go on after the sizes are restored.
+local SIZE_LOCKS = { winfixheight = true, winfixwidth = true }
+
 ----------------------------------------------------------------------------------------------------
 -- capture
 
@@ -65,11 +76,10 @@ local function win_state(win)
     end)
     state.diff = vim.wo[win].diff or nil
     state.winfixbuf = vim.wo[win].winfixbuf or nil
-    state.winbar = api.nvim_get_option_value('winbar', { win = win, scope = 'local' })
-    state.signcolumn = api.nvim_get_option_value('signcolumn', { win = win, scope = 'local' })
-    state.winfixheight = vim.wo[win].winfixheight
-    state.winfixwidth = vim.wo[win].winfixwidth
-    state.spell = vim.wo[win].spell
+    state.options = {}
+    for _, name in ipairs(WIN_OPTIONS) do
+        state.options[name] = api.nvim_get_option_value(name, { win = win, scope = 'local' })
+    end
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
         -- filewinid ~= 0 marks a location list, owned by an origin window.
@@ -378,6 +388,16 @@ local function apply_view(win, state)
         end
         pcall(vim.fn.setmatches, state.matches)
     end)
+    -- After restore_jumps: entering a buffer loads that buffer's last options for the window.
+    local function set_options(locks)
+        for name, value in pairs(state.options) do
+            if (SIZE_LOCKS[name] or false) == locks
+                and api.nvim_get_option_value(name, { win = win, scope = 'local' }) ~= value then
+                pcall(api.nvim_set_option_value, name, value, { win = win, scope = 'local' })
+            end
+        end
+    end
+    set_options(false)
     -- Without a neighbour, leftover rows would go into cmdheight.
     if has_neighbour(win, 'h', 'l') then
         pcall(api.nvim_win_set_width, win, state.width)
@@ -392,14 +412,7 @@ local function apply_view(win, state)
         vim.fn.winrestview { topline = state.topline, lnum = row, col = state.cursor[2],
             coladd = state.coladd, leftcol = state.leftcol, skipcol = state.skipcol }
     end)
-    -- A split copies the anchor's local winbar; '' falls back to the global value.
-    pcall(api.nvim_set_option_value, 'winbar', state.winbar, { win = win, scope = 'local' })
-    -- Likewise its 'signcolumn', which would shift the text by the anchor's sign width.
-    pcall(api.nvim_set_option_value, 'signcolumn', state.signcolumn, { win = win, scope = 'local' })
-    -- It also copies 'spell' and the size locks; set the locks after the sizes above.
-    for _, name in ipairs { 'spell', 'winfixheight', 'winfixwidth' } do
-        pcall(api.nvim_set_option_value, name, state[name], { win = win, scope = 'local' })
-    end
+    set_options(true)
     -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.
     if state.winfixbuf then
         api.nvim_set_option_value('winfixbuf', true, { win = win, scope = 'local' })

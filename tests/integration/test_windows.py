@@ -501,3 +501,18 @@ class Windows(TmuxCase):
         self.keys("g", "g", "0", "]", "s")
         self.wait_lua("return vim.api.nvim_win_get_cursor(0)", [1, 10])
         self.assert_no_errors()
+
+    def test_reopen_keeps_window_local_colorcolumn(self):
+        self.file("main.txt", "0123456789abcdefghijklmnopqrstuvwxyz0123456789\n")
+        self.command("edit")
+        self.command("setlocal colorcolumn=20")
+        self.command("rightbelow vsplit")
+        self.command("setlocal colorcolumn=35")
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual([2, "35"], self.lua("return {vim.fn.winnr(), vim.wo.colorcolumn}"))
+        self.assertEqual("20", self.lua("return vim.wo[vim.fn.win_getid(1)].colorcolumn"))
+        self.assert_no_errors()
