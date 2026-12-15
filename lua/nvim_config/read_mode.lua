@@ -299,6 +299,11 @@ local function ensure_keymaps(buf)
         local rhs = prev.rhs
         if prev.callback then
             rhs = prev.callback()
+            -- A non-expr callback already did its motion (e.g. rendermark's
+            -- markdown image-scroll j/k); feeding the key again moves twice.
+            if prev.expr ~= 1 then
+                return
+            end
         elseif prev.expr == 1 then
             rhs = vim.api.nvim_eval(rhs)
         end

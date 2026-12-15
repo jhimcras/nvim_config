@@ -403,4 +403,27 @@ describe('read_mode', function()
         assert.has_no.errors(function() read_mode.exit(win) end)
         assert.is_true(vim.bo[buf_b].modifiable)
     end)
+
+    it('moves one line when the previous j/k mapping is a callback that feeds its own motion', function()
+        -- Regression: rendermark's markdown image-scroll j/k is a non-expr
+        -- callback that feeds the motion itself; falling through must not feed
+        -- the bare key a second time.
+        read_mode.setup()
+        local win = vim.api.nvim_get_current_win()
+        local buf = vim.api.nvim_get_current_buf()
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '1', '2', '3', '4', '5' })
+        for _, key in ipairs({ 'j', 'k' }) do
+            vim.keymap.set('n', key, function()
+                vim.api.nvim_feedkeys(key, 'n', false)
+            end, { buffer = buf })
+        end
+        read_mode.enter(win)
+        read_mode.exit(win)
+
+        vim.api.nvim_win_set_cursor(win, { 3, 0 })
+        vim.api.nvim_feedkeys('j', 'mx', false)
+        assert.are.equal(4, vim.api.nvim_win_get_cursor(win)[1])
+        vim.api.nvim_feedkeys('k', 'mx', false)
+        assert.are.equal(3, vim.api.nvim_win_get_cursor(win)[1])
+    end)
 end)
