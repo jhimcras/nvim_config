@@ -10,7 +10,5 @@ packer_compiled.lua
 result_*.txt
 repro_result.txt
 HANDOFF.md
-.issues
 nvim.log
-/.issues/
 __pycache__/
