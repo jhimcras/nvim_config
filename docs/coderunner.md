@@ -60,8 +60,6 @@ rendermark의 plantuml 실행 명령은 위 `renderers.plantuml`로 옮긴다.
 루트 탐색은 `prjroot.GetProjectRoot`를 사용한다. 기존 `.prjroot`의 무확인 Lua 로드는 이 모듈의
 신뢰 기능과 별개이므로, 명령 정의는 `.coderunner.lua`에 둔다.
 
-이전 Linux/Neovim 0.12.4 검증에서 C0–C9 자동 스펙 697개가 통과했다(Failed/Errors 0). 당시 검사 범위의 수치다.
-Windows W6 기능 검증과 W7 복원본 재검증은 통과했다(사용자 보고). W7은 6그룹 × 3회·전체 75개 스펙/890개 성공이며 W8 재검증에서도 결과 반영·예외 분류 완료 판정을 유지했다. CI/MSRV와 기존 예외는 남아 있다.
 Windows 실행 엔진은 프로세스를 일시 정지 상태로 생성하고 Job Object에 등록한 뒤 재개한다.
 리더 종료·취소·timeout에는 Job 전체를 종료하며 마지막 Job handle 종료 시에도 트리를 정리한다.
 실행 파일 검색은 `CreateProcessW` 기본 동작을 사용한다. 자식 환경 PATH나 PATHEXT를 이용하는 별도 검색은 없으며,
@@ -100,9 +98,6 @@ output 삽입은 들여쓰기 없는 최상위 닫힌 펜스만 지원한다. �
 미로드 Lua의 항목 이름은 신뢰 전에 알 수 없으므로 `.coderunner.lua`가 있는데 로드하지 못한 경우
 전역 러너로 대체하지 않고 단일 실행도 거부한다. `:CodeRunnerLoad`로 먼저 승인해야 한다.
 설정 파일이 없거나 로드된 경우에는 전역 단일 항목을 사용할 수 있다. 서비스 공용 판정은 `trust.can_select(status)`다.
-
-C4 Linux 검증: 신규 스펙 25개, 전체 616개 통과. Python 실제 명령·결과 창·output·undo smoke 통과.
-Windows는 미검증이다.
 
 ## 다이어그램 렌더링과 캐시
 
@@ -149,9 +144,6 @@ start/request는 job 또는 nil,error를 반환하며 job.cancel()로 취소한�
 lookup은 도구를 실행하지 않으며 status(none/pending/ready/failed), path, key, format, stale, error를 반환한다.
 완료 때 `User CodeRunnerDiagrams`, data={buf=bufnr}가 한 번 발행된다.
 
-C5 Linux 검증: 신규 스펙 23개, 전체 639개 통과(실패·오류 0). 가짜 도구 렌더→캐시 적중→내용 수정→재렌더, force 실패 보존, 두 인스턴스 manifest 병합을 확인했다. Windows는 미검증이다.
-
-
 내보내기는 `:CodeExport [selector]`로 현재 블록을 렌더하고 첨부 폴더에 복사한다.
 기존 인접 이미지가 있으면 그 확장자(svg/png)와 링크를 유지하며 바이트를 갱신한다.
 새 링크는 `link_style='markdown'` 또는 `'wiki'`를 따르며 인용·리스트 접두사와 CRLF를 보존한다.
@@ -187,10 +179,6 @@ mdloom resolver의 ignore/Unicode 정규화·동일 폴더 우선 규칙은 이�
 새 링크 계획에는 `opts.lines`가 필요하고 attachments/format/link_style/bytes/existing_only를 받는다.
 `export.start(buf, selector, opts, callback(result,error))`는 준비·렌더·적용을 수행한다.
 `export.all(buf, callback(report))`는 report.applied/failed를 반환한다.
-
-C7 Linux 검증: 신규 계획 13개·적용 17개, 전체 683개 통과(실패·오류 0).
-Windows와 실제 mdloom broken-image 진단 연동은 미검증이다.
-
 
 ## 공급 API와 프로세스 목록
 
@@ -266,20 +254,6 @@ TOML 대괄호 배열은 Lua 중괄호 배열로, 섹션은 중첩 표로 바꾼
 신뢰는 새 `.coderunner.lua`에 다시 부여한다. `.prjroot`는 기존 코드에서 신뢰 확인 없이
 실행되므로 다운로드한 프로젝트의 `.prjroot` 자체를 신뢰할 수 있는지도 별도로 확인한다.
 
-
-C9 Linux 통합 검증(2026-10-30):
-
-| 범위 | 결과 |
-| --- | --- |
-| Python 실제 명령 | 실행·결과창/q·재열기·해제·output·실패 속성·긴 펜스·undo 통과 |
-| PlantUML 실제 SVG | 캐시 적중·저장 자동 렌더·내보내기·stale·전체 갱신·실패 진단/복구 통과 |
-| GC | dry-run·삭제·현재 이미지 보호 통과 |
-| 프로세스·경합·안전 | 가짜 도구 스펙에서 취소/타임아웃/자손 종료/2인스턴스/신뢰 거부/부분 실패 검증 |
-| CRLF | Linux 파일·버퍼 스펙 통과, Windows 네이티브 미검증 |
-| 대화형 GUI·신뢰 프롬프트 | 미검증, 신뢰 단위 스펙은 secure.read 스텁 사용 |
-| mdloom 공존 broken-image 진단 | 미검증 |
-| Windows | 가짜 도구·트리 종료·경로·신뢰 프롬프트 모두 미검증 |
-
 실제 도구 smoke 재현은 `tests/manual/coderunner_smoke.lua`다. 이 환경의 plantuml wrapper가
 없는 `/usr/bin/java`를 사용하므로 설치된 JDK와 jar를 직접 지정했다. 시스템 설정을 바꾸지 않았다.
 
@@ -296,14 +270,3 @@ rm -rf "$smoke_runtime"
 정상 `plantuml` 명령이 있는 환경에서는 두 `CODERUNNER_SMOKE_*` 환경변수를 생략한다.
 5,000줄/200블록 파싱·저장 검사 수치와 재현은 [작업 문서](../.devnotes/refactoring_docs/coderunner.md)에 있다.
 반복 조회와 무변경 저장은 캐시를 사용한다. 초기·변경 파싱 비용은 남는다.
-
-테스트 실행기는 고의 실패 시 파일/디렉터리 모두 종료 코드 1을 반환함을 확인했다.
-전체 로그에는 기존 launcher 테스트 상태의 가짜 handle 정리에서 `is_closing` 콜백 경고가 남지만
-스펙 Failed/Errors는 0이다. Windows·GUI·mdloom 확인 전까지 관련 이슈는 열린 상태로 유지한다.
-
-
-2026-11-02 Windows W6 사용자 검증: 실제 Python/PlantUML·preview·저장·실패 복구·export/stale 해제,
-View→trust→재로드·변경 후 재승인·Deny·Untrust, 절대/상대·양쪽 슬래시·공백/한글 경로를 확인했다.
-위 C9 표는 당시 기록이며 최신 진행 상태는 [통합 인계](../.devnotes/refactoring_docs/README.md)를 따른다.
-W7 복원본 Windows 재검증은 6그룹 × 3회·전체 75개 스펙/890개 통과, W8은 보존 증거·문서 재검증 후에도 결과 반영·예외 분류 완료 판정을 유지했다(사용자 보고). W1~W7 기능 재실행은 아니다.
-Windows CI·MSRV와 기존 보류·미검증 예외는 유지하며 전체 완료·이슈 종료는 별도 결정이다.
