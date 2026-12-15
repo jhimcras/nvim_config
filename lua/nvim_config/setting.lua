@@ -132,8 +132,8 @@ local function FoldSetting()
     vim.o.foldtext = "v:lua.require'nvim_config.setting'.fold_text()"
 end
 
--- Treesitter highlighting cost follows the buffer span under closed folds (123ms
--- vs 3ms per scroll on a 37k-line diff), so big diff buffers use legacy syntax.
+-- Treesitter highlighting cost follows the buffer span under closed folds. Keep
+-- it for Lua because legacy syntax re-syncs across 1000 lines past each fold.
 local function DiffSetting()
     local big_buffer_lines = 2000
 
@@ -156,6 +156,7 @@ local function DiffSetting()
                 end
             elseif vim.treesitter.highlighter.active[buf]
                 and vim.wo[win].diff
+                and vim.bo[buf].filetype ~= 'lua'
                 and api.nvim_buf_line_count(buf) > big_buffer_lines then
                 vim.treesitter.stop(buf)
                 -- nvim-treesitter clears 'syntax' when enabled.
