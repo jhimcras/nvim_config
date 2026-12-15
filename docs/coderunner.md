@@ -79,7 +79,7 @@ UI는 누적 바이트를 `exec.clean_utf8`로 변환해 표시할 수 있다.
 완료 결과의 `tmpdir`은 `command.release(result)` 전까지 남는다. 러너 서비스는 아래 보관 수명 정책으로 이를 관리한다.
 `command.prepare(entry, context)`는 파일·프로세스를 만들지 않고 치환된 steps/env/cwd를 반환한다.
 
-구현 계약, 검증 현황과 남은 작업은 [작업 문서](../.refactoring_docs/coderunner.md)를 따른다.
+구현 계약, 검증 현황과 남은 작업은 [작업 문서](../.devnotes/refactoring_docs/coderunner.md)를 따른다.
 
 ## 코드 실행과 결과
 
@@ -294,7 +294,7 @@ rm -rf "$smoke_runtime"
 ```
 
 정상 `plantuml` 명령이 있는 환경에서는 두 `CODERUNNER_SMOKE_*` 환경변수를 생략한다.
-5,000줄/200블록 파싱·저장 검사 수치와 재현은 [작업 문서](../.refactoring_docs/coderunner.md)에 있다.
+5,000줄/200블록 파싱·저장 검사 수치와 재현은 [작업 문서](../.devnotes/refactoring_docs/coderunner.md)에 있다.
 반복 조회와 무변경 저장은 캐시를 사용한다. 초기·변경 파싱 비용은 남는다.
 
 테스트 실행기는 고의 실패 시 파일/디렉터리 모두 종료 코드 1을 반환함을 확인했다.
@@ -304,6 +304,6 @@ rm -rf "$smoke_runtime"
 
 2026-11-02 Windows W6 사용자 검증: 실제 Python/PlantUML·preview·저장·실패 복구·export/stale 해제,
 View→trust→재로드·변경 후 재승인·Deny·Untrust, 절대/상대·양쪽 슬래시·공백/한글 경로를 확인했다.
-위 C9 표는 당시 기록이며 최신 진행 상태는 [통합 인계](../.refactoring_docs/README.md)를 따른다.
+위 C9 표는 당시 기록이며 최신 진행 상태는 [통합 인계](../.devnotes/refactoring_docs/README.md)를 따른다.
 W7 복원본 Windows 재검증은 6그룹 × 3회·전체 75개 스펙/890개 통과, W8은 보존 증거·문서 재검증 후에도 결과 반영·예외 분류 완료 판정을 유지했다(사용자 보고). W1~W7 기능 재실행은 아니다.
 Windows CI·MSRV와 기존 보류·미검증 예외는 유지하며 전체 완료·이슈 종료는 별도 결정이다.

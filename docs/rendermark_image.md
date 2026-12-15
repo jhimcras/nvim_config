@@ -4,7 +4,7 @@
 그리기는 extmark와 neopp 이미지 API(`require('neopp.img')`, neopp GUI)뿐이라 버퍼 내용은 바뀌지 않는다.
 `vim.ui.img`는 쓰지 않는다: Nvim 0.13부터 내장 API(PNG 바이트·셀 좌표)라 rendermark의 픽셀 배치와 계약이 다르다.
 neopp가 UI attach 때 `package.loaded['neopp.img']`를 설치하므로 nvim 버전 분기 없이 그 모듈 존재로 판별한다.
-설계 결정, 검증 현황과 성능 측정은 [작업 문서](../.refactoring_docs/rendermark.md)에 있다.
+설계 결정, 검증 현황과 성능 측정은 [작업 문서](../.devnotes/refactoring_docs/rendermark.md)에 있다.
 
 ## coderunner와의 경계
 
