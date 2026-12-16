@@ -12,3 +12,4 @@ repro_result.txt
 HANDOFF.md
 nvim.log
 __pycache__/
+/.issues/
