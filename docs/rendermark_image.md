@@ -1,9 +1,10 @@
 # rendermark 이미지·다이어그램 그리기
 
 `lua/nvim_config/rendermark/image/`가 Markdown 버퍼의 이미지와 다이어그램을 모두 그린다.
-그리기는 extmark와 neopp 이미지 API(`require('neopp.img')`, neopp GUI)뿐이라 버퍼 내용은 바뀌지 않는다.
-`vim.ui.img`는 쓰지 않는다: Nvim 0.13부터 내장 API(PNG 바이트·셀 좌표)라 rendermark의 픽셀 배치와 계약이 다르다.
-neopp가 UI attach 때 `package.loaded['neopp.img']`를 설치하므로 nvim 버전 분기 없이 그 모듈 존재로 판별한다.
+그리기는 extmark와 neopp의 픽셀 배치 API를 사용하므로 버퍼 내용은 바뀌지 않는다.
+UI attach 때 neopp가 등록하는 `package.loaded['neopp.img']`를 우선 사용한다.
+neopp `3da4ab0` 이전 빌드는 `__neopp == true` 표시가 있는 구형 `vim.ui.img`로 판별한다.
+구형 지원을 종료할 때는 `image/backend.lua`의 `provider()`에서 구형 호환 블록을 제거한다.
 설계 결정, 검증 현황과 성능 측정은 [작업 문서](../.devnotes/refactoring_docs/rendermark.md)에 있다.
 
 ## coderunner와의 경계
@@ -73,7 +74,7 @@ glue는 `coderunner.diagrams`/`coderunner.request_live`를 공급자로 등록�
 | 그 밖 | `rendermark: no image under the cursor` 알림 |
 
 없는 파일(`not_found`), 크기를 못 읽는 형식(`unsupported`), 모호한 위키 이름(`ambiguous`), 원격 이미지, 이미지 백엔드
-(`neopp.img`) 없음, `vim.g.neopp_images_enabled = false` 는 탭을 열지 않고 `vim.notify` 로 알린다.
+없음, `vim.g.neopp_images_enabled = false` 는 탭을 열지 않고 `vim.notify` 로 알린다.
 코드 펜스 안의 이미지 문법은 본문과 같이 이미지로 보지 않는다.
 
 - 크기: 창 텍스트 영역(셀 수 x `neopp_cell_width_px`/`neopp_cell_height_px`)을 픽셀로 바꾸고 원본 크기(`size.lua`)와
@@ -81,9 +82,9 @@ glue는 `coderunner.diagrams`/`coderunner.request_live`를 공급자로 등록�
   (한도 없음: 요구가 "창에 꽉 차게"이고, 해상도는 GUI 가 다시 샘플링한다). 창 크기가 바뀌면
   (`VimResized`/`WinResized`, 탭·창 진입, `NeoppMetrics`) 다시 계산하고 배치가 같으면 다시 보내지 않는다.
 - 탭 버퍼는 `nofile`/읽기 전용 스크래치(`rendermark_zoom`)이고 줄 번호·sign·fold 열·줄 바꿈을 끈다. 다른 탭으로 가면
-  이미지를 내리고(`neopp.img` `del`) 돌아오면 다시 올린다. 탭·버퍼가 닫히면 이미지 id를 지운다.
+  이미지를 내리고(백엔드의 `del`) 돌아오면 다시 올린다. 탭·버퍼가 닫히면 이미지 id를 지운다.
 - 본문 그리기와 분리돼 있다(`image/zoom.lua`): 문서에 extmark·공간 예약을 만들지 않고 `send_images`/payload 경로를
-  지나지 않으며, `neopp.img`의 `set/del` 을 자기 id(`rendermark:zoom:<버퍼>`)로 직접 부른다. `RENDERMARK_IMG_STUB=1`
+  지나지 않으며, 백엔드의 `set/del`을 자기 id(`rendermark:zoom:<버퍼>`)로 직접 부른다. `RENDERMARK_IMG_STUB=1`
   이면 같은 사각형에 텍스트 박스를 그린다.
 
 ## 지원하는 이미지 문법
@@ -142,7 +143,7 @@ glue는 `coderunner.diagrams`/`coderunner.request_live`를 공급자로 등록�
 접힌 범위 안 일반 이미지는 표시하지 않는다. 다이어그램은 자기 블록 시작 행에서 접힌 경우 이미지 대체를 유지한다.
 확대 영역과 clip 좌표는 분수 셀 크기에서도 정수 픽셀로 보낸다.
 
-### 표시 실패 (`neopp.img` `set`이 거부한 이미지)
+### 표시 실패 (이미지 백엔드의 `set`이 거부한 이미지)
 
 provider `set`이 예외를 던지거나 `false`를 돌려주면(`nil`은 성공) 그 이미지는 **자리를 그대로 두고** 그 자리에
 `[neopp: image display failed: <경로>]` 경고(`WarningMsg`, `not_found` 등과 같은 오류 문구)를 그린다. 문구는 예약된
@@ -164,7 +165,7 @@ Windows W6에서는 동일한 160×80 정상 PNG 교체 후 geometry·뒤 문장
 
 ## 스텁 (이미지 provider가 없는 터미널)
 
-`neopp.img`가 없을 때만 텍스트 박스 스텁을 설치한다(rendermark 내부 provider, `vim.ui.img`는 건드리지 않음). 환경변수 `RENDERMARK_IMG_STUB=1` 또는
+neopp 이미지 백엔드가 없을 때 텍스트 박스 스텁을 설치한다(rendermark 내부 provider). 환경변수 `RENDERMARK_IMG_STUB=1` 또는
 `vim.g.rendermark_img_stub = true`(옛 `MDLOOM_IMG_STUB`)로 켠다. `''`, `'0'`, `0`은 끔.
 스텁은 공간 할당을 바꾸지 않고 neopp GUI와 같은 자리를 예약한다(시각 테스트용). neopp가 늦게 붙으면
 `User NeoppReady`에서 초기화한다.

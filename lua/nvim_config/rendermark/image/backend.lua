@@ -15,11 +15,17 @@ function Backend.new(host)
 
   function self.mark_changed() dirty = true end
 
-  -- neopp's own image API, installed at UI attach as `package.loaded['neopp.img']`:
-  -- set(id, path, opts) with pixel placement. Not vim.ui.img, which since Nvim 0.13
-  -- is a builtin with another contract (PNG bytes, cell positions).
+  -- neopp installs its pixel-placement API at UI attach.
   local function provider()
-    return package.loaded['neopp.img'] or state.stub
+    local img = package.loaded['neopp.img']
+    if img then return img end
+
+    -- Legacy neopp compatibility (before 3da4ab0). Remove this block when
+    -- support for those builds ends. The builtin vim.ui.img has no marker.
+    local legacy = vim.ui and vim.ui.img
+    if type(legacy) == 'table' and legacy.__neopp == true then return legacy end
+
+    return state.stub
   end
   self.provider = provider
 

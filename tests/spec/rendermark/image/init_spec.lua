@@ -5,6 +5,37 @@ local image_backend = require('nvim_config.rendermark.image.backend')
 local util = require('nvim_config.util')
 local H = require('tests.spec.rendermark.image.helpers')
 
+describe('neopp image provider compatibility', function()
+  local old_img, old_ui_img, old_state
+
+  before_each(function()
+    old_img, old_ui_img = package.loaded['neopp.img'], vim.ui.img
+    old_state = rawget(_G, '__rendermark_image_backend')
+    package.loaded['neopp.img'] = nil
+    rawset(_G, '__rendermark_image_backend', nil)
+  end)
+
+  after_each(function()
+    package.loaded['neopp.img'], vim.ui.img = old_img, old_ui_img
+    rawset(_G, '__rendermark_image_backend', old_state)
+  end)
+
+  it('detects the legacy provider after attach and prefers the dedicated module', function()
+    local backend = image_backend.new({})
+    vim.ui.img = { set = function() end }
+    assert.is_false(backend.img_available())
+
+    local legacy = { __neopp = true, set = function() end }
+    vim.ui.img = legacy
+    assert.is_true(backend.img_available())
+    assert.equals(legacy, backend.provider())
+
+    local current = { set = function() end }
+    package.loaded['neopp.img'] = current
+    assert.equals(current, backend.provider())
+  end)
+end)
+
 -- Reload the module for fresh module-local state.
 local function fresh_image()
   package.loaded['nvim_config.rendermark.image'] = nil
