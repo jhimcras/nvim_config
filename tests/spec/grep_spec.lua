@@ -283,6 +283,46 @@ describe('qflist filtering and editing', function()
         vim.cmd('cclose')
     end)
 
+    it('keeps the current entry, or the one after it, when diw and daw delete entries', function()
+        local drops = { [1] = true, [3] = true, [4] = true, [6] = true }
+        local items = {}
+        for i = 1, 6 do
+            items[i] = { filename = paths[1], lnum = 1, text = drops[i] and 'drop' or 'keep', user_data = i }
+        end
+        -- current item before -> current item after; only items 2 and 5 remain
+        local expected = { 2, 2, 5, 5, 5, 5 }
+        for _, kind in ipairs({ 'loclist', 'quickfix' }) do
+            local get, set = vim.fn.getqflist, vim.fn.setqflist
+            if kind == 'loclist' then
+                get = function(what) return vim.fn.getloclist(origin, what) end
+                set = function(...) return vim.fn.setloclist(origin, ...) end
+            else
+                vim.cmd('copen')
+            end
+            for _, key in ipairs({ 'diw', 'daw' }) do
+                for idx = 1, #items do
+                    for lnum, cursor in pairs({ [1] = 1, [3] = 2, [6] = 2 }) do
+                        set({}, 'r', { items = items, idx = idx })
+                        vim.api.nvim_win_set_cursor(0, { lnum, 0 })
+                        vim.cmd('normal $' .. key)
+                        local list = get({ idx = 0, items = 0 })
+                        assert.are.equal(2, #list.items)
+                        assert.are.equal(expected[idx], list.items[list.idx].user_data)
+                        assert.are.same({ cursor, 0 }, vim.api.nvim_win_get_cursor(0))
+                    end
+                end
+                -- Deleting every entry leaves an empty, reusable list.
+                set({}, 'r', { items = { items[1], items[3] }, idx = 2 })
+                local tick = get({ changedtick = 0 }).changedtick
+                vim.cmd('normal $' .. key)
+                local list = get({ idx = 0, size = 0, changedtick = 0 })
+                assert.are.same({ 0, 0 }, { list.idx, list.size })
+                assert.is_true(list.changedtick > tick)
+            end
+        end
+        vim.cmd('cclose')
+    end)
+
     it('leaves an empty list alone when sorting', function()
         vim.fn.setloclist(origin, {}, 'r', { items = {} })
         edit.sort_list()

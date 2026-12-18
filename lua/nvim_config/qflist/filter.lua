@@ -55,6 +55,16 @@ function M.setup()
         return keep
     end
 
+    -- { idx = n } for the kept item that takes over from the current entry
+    -- (1-based `idx` in the original list): itself, else the next kept item,
+    -- else the last one. Empty when nothing is kept.
+    M._kept_idx = function(idx)
+        for line, i in ipairs(last_keep) do
+            if i >= idx - 1 then return { idx = line } end
+        end
+        return #last_keep > 0 and { idx = #last_keep } or vim.empty_dict()
+    end
+
     -- 0-based indices of the texts matching the Vim regex `pat`. A Vimscript
     -- match() loop costs ~6us per hit; vim.regex does the scan in Lua.
     M._hits = function(texts, pat)
@@ -70,9 +80,9 @@ function M.setup()
     -- and back costs far more than the filtering. match() over the list of
     -- texts compiles the pattern once, and buffer names are matched once per
     -- buffer instead of once per item.
-    -- `set` is a set*list() call up to its action; `what` adds keys to its
-    -- dict, evaluated before the call replaces the list. Returns the 0-based
-    -- indices of the kept items in the original list.
+    -- `set` is a set*list() call up to its action; `what` is a dict expression
+    -- merged into its dict, evaluated before the call replaces the list.
+    -- Returns the 0-based indices of the kept items in the original list.
     local function filter_list(get, set, pat, bang, what)
         local p = vim.fn.string(pat)
         last_keep = nil
@@ -90,12 +100,17 @@ function M.setup()
             "let s:flt_keep = luaeval('require\"nvim_config.qflist.filter\"._keep_indices(_A[1], _A[2], _A[3], _A[4], _A[5])', [len(s:flt_items), s:flt_hits, s:flt_bufs, s:flt_named, " .. (bang and 'v:true' or 'v:false') .. '])',
             -- List indexing walks the linked list, so index through 256-item chunks.
             "let s:flt_chunks = map(range(0, len(s:flt_items) - 1, 256), 's:flt_items[v:val : v:val + 255]')",
-            'call ' .. set .. "{'items': map(s:flt_keep, 's:flt_chunks[v:val / 256][v:val % 256]')" .. (what or '') .. '})',
+            'call ' .. set .. "extend({'items': map(s:flt_keep, 's:flt_chunks[v:val / 256][v:val % 256]')}, " .. what .. '))',
             'unlet s:flt_items s:flt_texts s:flt_hits s:flt_named s:flt_bufs s:flt_keep s:flt_chunks',
         }, '\n'), {})
         local keep = last_keep
         last_keep = nil
         return keep
+    end
+
+    -- Replacing the items resets the current entry to 1, so in_place sets it too.
+    local function kept_idx(get_idx)
+        return "luaeval('require\"nvim_config.qflist.filter\"._kept_idx(_A)', " .. get_idx .. '.idx)'
     end
 
     local function strip_pat(raw) return raw:gsub('^/', ''):gsub('/$', '') end
@@ -109,11 +124,12 @@ function M.setup()
         local owner = (info.filewinid and info.filewinid ~= 0) and info.filewinid or winid
         local get = 'getloclist(' .. owner .. ')'
         if in_place then
-            keep = filter_list(get, 'setloclist(' .. owner .. ", [], 'r', ", term, bang)
+            keep = filter_list(get, 'setloclist(' .. owner .. ", [], 'r', ", term, bang,
+                kept_idx('getloclist(' .. owner .. ", {'idx': 0})"))
         else
             local chain = filter_chains[list_id(winid)]
             keep = filter_list(get, 'setloclist(' .. owner .. ", [], ' ', ", term, bang,
-                ", 'title': getloclist(" .. owner .. ", {'title': 0}).title")
+                "{'title': getloclist(" .. owner .. ", {'title': 0}).title}")
             filter_chains[list_id(winid)] = chain and vim.deepcopy(chain) or nil
         end
         record_filter(list_id(winid), term, bang)
@@ -132,9 +148,9 @@ function M.setup()
         local chain = filter_chains[vim.fn.getqflist({ id = 0 }).id]
         local keep
         if in_place then
-            keep = filter_list('getqflist()', "setqflist([], 'r', ", term, bang)
+            keep = filter_list('getqflist()', "setqflist([], 'r', ", term, bang, kept_idx("getqflist({'idx': 0})"))
         else
-            keep = filter_list('getqflist()', "setqflist([], ' ', ", term, bang, ", 'title': getqflist({'title': 0}).title")
+            keep = filter_list('getqflist()', "setqflist([], ' ', ", term, bang, "{'title': getqflist({'title': 0}).title}")
             filter_chains[vim.fn.getqflist({ id = 0 }).id] = chain and vim.deepcopy(chain) or nil
         end
         record_filter(vim.fn.getqflist({ id = 0 }).id, term, bang)

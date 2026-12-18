@@ -321,3 +321,46 @@ class Grep(TmuxCase):
 
     def test_diw_with_pipe_in_filename_keeps_cursor_on_next_loclist_result(self):
         self.check_diw_keeps_cursor_on_next_result("a|drop.txt", loclist=True)
+
+    def check_word_delete_moves_current_entry(self, rows, current, key, kept, expected, loclist):
+        self.file("sample.txt", "".join(f"needle {row}\n" for row in rows))
+        self.command("edit sample.txt")
+        prefix, get = ("l", "vim.fn.getloclist(0") if loclist else ("", "vim.fn.getqflist(")
+        what = ", {idx=0}" if loclist else "{idx=0}"
+        self.command(f"{prefix}vimgrep /needle/ sample.txt")
+        self.wait_lua(f"return #{get})", len(rows))
+        self.command(f"ll {current}" if loclist else f"cc {current}")
+        self.command("lopen" if loclist else "copen")
+        self.wait_lua("return vim.bo.buftype", "quickfix")
+        self.keys("g", "g", "$")
+        self.wait_lua("return vim.fn.expand('<cword>')", "drop")
+        self.keys(*key)
+        self.wait_lua(f"return #{get})", len(kept))
+        self.assertEqual(kept, self.lua(
+            "local l={}; for _, i in ipairs(" + get + ")) do l[#l+1]=i.lnum end; return l"))
+        self.assertEqual(kept.index(expected) + 1, self.lua(f"return {get}{what}).idx"))
+        self.assertEqual(1, self.lua("return vim.api.nvim_win_get_cursor(0)[1]"))
+        self.keys("C-w", "p")
+        self.wait_lua("return vim.bo.buftype", "")
+        self.command("normal! gg")
+        self.wait_lua("return vim.fn.line('.')", 1)
+        self.command("ll" if loclist else "cc")
+        self.wait_lua("return vim.fn.line('.')", expected)
+        self.assertEqual("sample.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.assert_no_errors()
+
+    def test_diw_keeps_current_quickfix_entry(self):
+        self.check_word_delete_moves_current_entry(
+            ["drop", "b", "c", "d"], 3, "diw", [2, 3, 4], 3, loclist=False)
+
+    def test_diw_keeps_current_loclist_entry(self):
+        self.check_word_delete_moves_current_entry(
+            ["drop", "b", "c", "d"], 3, "diw", [2, 3, 4], 3, loclist=True)
+
+    def test_daw_on_current_quickfix_entry_moves_to_next_result(self):
+        self.check_word_delete_moves_current_entry(
+            ["drop", "b", "drop", "drop", "e"], 3, "daw", [2, 5], 5, loclist=False)
+
+    def test_diw_on_last_current_loclist_entry_moves_to_last_result(self):
+        self.check_word_delete_moves_current_entry(
+            ["drop", "b", "c", "drop"], 4, "diw", [2, 3], 3, loclist=True)
