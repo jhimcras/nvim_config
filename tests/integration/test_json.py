@@ -67,3 +67,60 @@ class JsonPretty(TmuxCase):
         text = self.pretty('{"v":"\\uD83D\\uDE00","w":"\\\\uDC00"}')
         self.assertEqual({"v": "\U0001F600", "w": "\\uDC00"}, json.loads(text))
         self.assertTrue(self.lua("return vim.bo.modified"))
+
+    def test_leading_zero_number_keeps_buffer_and_warns(self):
+        for content, literal in (('{"account":01}', "01"), ("[1, -01]", "-01"), ("[00.5]", "00.5")):
+            with self.subTest(content=content):
+                self.command("messages clear")
+                self.assertEqual(content, self.pretty(content))
+                self.assertFalse(self.lua("return vim.bo.modified"))
+                self.assertIn(f"JSON number {literal} has a leading zero: buffer left unchanged",
+                              self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
+    def test_valid_zeros_kept_and_indented(self):
+        content = '{"account":1,"v":[0,-0,0.5,1.01,1e01,1E+01,10,"01"]}'
+        text = self.pretty(content)
+        self.assertEqual(values(content), values(text))
+        self.assertEqual('  "account": 1,', text.splitlines()[1])
+        self.assertTrue(self.lua("return vim.bo.modified"))
+
+    def test_extra_top_level_value_keeps_buffer_and_warns(self):
+        for content in ('{"a":1} {"b":2}', "1 2", "[1][2]", '"a" "b"', "{} []"):
+            with self.subTest(content=content):
+                self.command("messages clear")
+                self.assertEqual(content, self.pretty(content))
+                self.assertFalse(self.lua("return vim.bo.modified"))
+                self.assertIn("Extra top-level JSON value: buffer left unchanged",
+                              self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
+    def test_single_top_level_value_is_indented(self):
+        self.assertEqual(["{", '  "a": 1', "}"], self.pretty('{"a":1}').splitlines())
+        self.assertTrue(self.lua("return vim.bo.modified"))
+
+    def test_syntax_error_after_first_value_reports_jq_error(self):
+        self.assertEqual('{"a":1} }', self.pretty('{"a":1} }'))
+        self.assertFalse(self.lua("return vim.bo.modified"))
+        errors = self.lua("return vim.g.integration_errors")
+        self.assertEqual(1, len(errors))
+        self.assertIn("jq: parse error: Unmatched '}'", errors[0])
+        self.lua("vim.g.integration_errors = {} vim.v.errmsg = '' return true")
+
+    def test_extra_top_level_value_keeps_buffer_on_oneline(self):
+        self.file("sample.json", '{"a": 1}\n{"b": 2}\n')
+        self.command("edit sample.json")
+        self.wait_lua("return vim.bo.filetype", "json")
+        self.command("JsonOneline")
+        self.assertEqual(['{"a": 1}', '{"b": 2}'],
+                         self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+        self.assertFalse(self.lua("return vim.bo.modified"))
+
+    def test_jsonl_accepts_multiple_values(self):
+        self.file("sample.jsonl", '{"a": 1}\n{"b": 2}\n')
+        self.command("edit sample.jsonl")
+        self.wait_lua("return vim.bo.filetype", "jsonl")
+        self.command("JsonOneline")
+        self.assertEqual(['{"a":1}', '{"b":2}'],
+                         self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+        self.command("JsonPretty")
+        self.assertEqual(["{", '  "a": 1', "}", "{", '  "b": 2', "}"],
+                         self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))

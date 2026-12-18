@@ -6,6 +6,7 @@ local byte = string.byte
 local quote, escape = byte('"'), byte('\\')
 local object_open, object_close = byte('{'), byte('}')
 local array_open, array_close = byte('['), byte(']')
+local space = byte(' ')
 local upper_a, upper_z = byte('A'), byte('Z')
 local lower_a, lower_z = byte('a'), byte('z')
 
@@ -141,12 +142,26 @@ local function number_value(literal)
     return sign .. digits .. 'e' .. string.format('%.0f', exponent)
 end
 
--- Return the first input number literal whose value jq did not reproduce.
+-- Return the first input number literal with a leading zero (jq drops it) or
+-- whose value jq did not reproduce, and the reason.
 local function changed_number(input, output)
     local before, after = numbers(input), numbers(output)
     for i, literal in ipairs(before) do
-        if not after[i] or number_value(literal) ~= number_value(after[i]) then return literal end
+        if literal:find('^%-?0%d') then return literal, 'has a leading zero' end
+        if not after[i] or number_value(literal) ~= number_value(after[i]) then
+            return literal, 'cannot be preserved by jq'
+        end
     end
+end
+
+-- jq formats every value of a stream. In its output only a new top-level value
+-- starts a line with something other than indentation or a closing bracket.
+local function multiple_values(out)
+    for i = 2, #out do
+        local first = byte(out[i])
+        if first ~= space and first ~= object_close and first ~= array_close then return true end
+    end
+    return false
 end
 
 local function run_jq(args, line1, line2)
@@ -175,10 +190,14 @@ local function run_jq(args, line1, line2)
         vim.notify(table.concat(out, '\n'), vim.log.levels.ERROR)
         return
     end
-    local changed = changed_number(input, table.concat(out, '\n'))
+    -- A json buffer holds one document; jsonl and untyped buffers may hold many.
+    if vim.bo.filetype == 'json' and multiple_values(out) then
+        vim.notify('Extra top-level JSON value: buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
+    local changed, reason = changed_number(input, table.concat(out, '\n'))
     if changed then
-        vim.notify('JSON number ' .. changed .. ' cannot be preserved by jq: buffer left unchanged',
-            vim.log.levels.WARN)
+        vim.notify('JSON number ' .. changed .. ' ' .. reason .. ': buffer left unchanged', vim.log.levels.WARN)
         return
     end
     vim.api.nvim_buf_set_lines(0, line1 - 1, line2, false, out)
