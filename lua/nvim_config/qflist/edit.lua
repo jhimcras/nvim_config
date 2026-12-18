@@ -98,7 +98,7 @@ function M.setup()
         local info = vim.fn.getwininfo(winid)[1]
         local is_loclist = info.loclist == 1
         local get_info = function()
-            local what = { id = 0, changedtick = 0, size = 0 }
+            local what = { id = 0, changedtick = 0, size = 0, idx = 0 }
             return is_loclist and vim.fn.getloclist(0, what) or vim.fn.getqflist(what)
         end
         local list = get_info()
@@ -117,18 +117,23 @@ function M.setup()
         local sorted = vim.w[winid].sorted_list
         if sorted and sorted.id == list.id and sorted.changedtick == list.changedtick then
             -- Unchanged since our last sort: the other direction is its reverse.
-            vim.api.nvim_exec2('call ' .. set .. "'r', {'items': reverse(" .. get .. ')})', {})
+            vim.api.nvim_exec2('call ' .. set .. "'r', {'items': reverse(" .. get .. "), 'idx': "
+                .. (list.size - list.idx + 1) .. '})', {})
         else
             vim.api.nvim_exec2(table.concat({
                 'let s:sort_items = ' .. get,
                 "let s:sort_keys = map(copy(s:sort_items), 'v:val.bufnr * 4294967296 + v:val.lnum')",
                 "let s:sort_perm = luaeval('require\"nvim_config.qflist.edit\"._sort_perm(_A[1], _A[2])', [s:sort_keys, '" .. new_order .. "'])",
+                -- Replacing the items resets the current entry to 1; follow the same item.
+                ('let s:sort_idx = index(s:sort_perm, %d) + 1'):format(list.idx - 1),
                 -- List indexing walks the linked list, so index through 256-item chunks.
                 "let s:sort_chunks = map(range(0, len(s:sort_items) - 1, 256), 's:sort_items[v:val : v:val + 255]')",
-                'call ' .. set .. "'r', {'items': map(s:sort_perm, 's:sort_chunks[v:val / 256][v:val % 256]')})",
-                'unlet s:sort_items s:sort_keys s:sort_perm s:sort_chunks',
+                'call ' .. set .. "'r', {'items': map(s:sort_perm, 's:sort_chunks[v:val / 256][v:val % 256]'), 'idx': s:sort_idx})",
+                'unlet s:sort_items s:sort_keys s:sort_perm s:sort_idx s:sort_chunks',
             }, '\n'), {})
         end
+        -- Setting idx moves the list cursor to that entry; a sort shows the top.
+        vim.api.nvim_win_set_cursor(winid, { 1, 0 })
         list = get_info()
         vim.w[winid].sorted_list = { id = list.id, changedtick = list.changedtick }
 

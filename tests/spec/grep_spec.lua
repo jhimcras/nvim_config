@@ -251,6 +251,45 @@ describe('qflist filtering and editing', function()
         assert_sorted(items, 'desc')
     end)
 
+    it('keeps the current entry among identical items and shows the top when sorting', function()
+        local function item(path, lnum, id)
+            return { filename = path, lnum = lnum, text = 'same', user_data = id }
+        end
+        local items = {
+            item(paths[2], 5, 1), item(paths[1], 3, 2), item(paths[1], 3, 3),
+            item(paths[1], 3, 4), item(paths[1], 1, 5),
+        }
+        for _, kind in ipairs({ 'loclist', 'quickfix' }) do
+            local get, set = vim.fn.getqflist, vim.fn.setqflist
+            if kind == 'loclist' then
+                get = function(what) return vim.fn.getloclist(origin, what) end
+                set = function(...) return vim.fn.setloclist(origin, ...) end
+            else
+                vim.cmd('copen')
+            end
+            for idx = 1, #items do
+                set({}, 'r', { items = items, idx = idx })
+                vim.w.sort_order = nil
+                vim.api.nvim_win_set_cursor(0, { 4, 2 })
+                for _, order in ipairs({ 'asc', 'desc', 'asc' }) do
+                    edit.sort_list()
+                    local list = get({ idx = 0, items = 0 })
+                    assert.are.equal(order, vim.w.sort_order)
+                    assert.are.equal(idx, list.items[list.idx].user_data)
+                    assert.are.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+                end
+            end
+        end
+        vim.cmd('cclose')
+    end)
+
+    it('leaves an empty list alone when sorting', function()
+        vim.fn.setloclist(origin, {}, 'r', { items = {} })
+        edit.sort_list()
+        assert.are.same({ idx = 0, size = 0 }, vim.fn.getloclist(origin, { idx = 0, size = 0 }))
+        assert.is_nil(vim.w.sort_order)
+    end)
+
     it('sorts large shuffled lists across many buffers in both directions', function()
         local names, items = {}, {}
         for f = 1, 30 do names[f] = vim.fn.tempname() .. '_many.txt' end

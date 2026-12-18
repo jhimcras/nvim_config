@@ -260,6 +260,37 @@ class Grep(TmuxCase):
         self.wait_lua("return #vim.fn.getloclist(0)", 1)
         self.assertEqual(1, self.lua("return vim.fn.getloclist(0, {idx=0}).idx"))
 
+    def check_sn_keeps_current_entry(self, loclist):
+        self.file("sample.txt", "needle first\nneedle second\nneedle third\n")
+        self.command("edit sample.txt")
+        prefix, get = ("l", "vim.fn.getloclist(0") if loclist else ("", "vim.fn.getqflist(")
+        what = ", {idx=0}" if loclist else "{idx=0}"
+        self.command(f"{prefix}vimgrep /needle/ sample.txt")
+        self.wait_lua(f"return #{get})", 3)
+        self.command("ll 2" if loclist else "cc 2")
+        self.command("lopen" if loclist else "copen")
+        self.wait_lua("return vim.bo.buftype", "quickfix")
+        for order, lines in (("asc", [1, 2, 3]), ("desc", [3, 2, 1])):
+            self.keys("s", "n")
+            self.wait_lua("return vim.w.sort_order", order)
+            self.assertEqual(lines, self.lua(
+                "local l={}; for _, i in ipairs(" + get + ")) do l[#l+1]=i.lnum end; return l"))
+            self.assertEqual(2, self.lua(f"return {get}{what}).idx"))
+        self.keys("C-w", "p")
+        self.wait_lua("return vim.bo.buftype", "")
+        self.command("normal! G")
+        self.wait_lua("return vim.fn.line('.')", 3)
+        self.command("ll" if loclist else "cc")
+        self.wait_lua("return vim.fn.line('.')", 2)
+        self.assertEqual("sample.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.assert_no_errors()
+
+    def test_sn_keeps_current_quickfix_entry(self):
+        self.check_sn_keeps_current_entry(loclist=False)
+
+    def test_sn_keeps_current_loclist_entry(self):
+        self.check_sn_keeps_current_entry(loclist=True)
+
     def check_diw_keeps_cursor_on_next_result(self, first, loclist):
         for name, text in ((first, "needle first"), ("b.txt", "needle drop"),
                            ("c.txt", "needle next"), ("d.txt", "needle later")):
