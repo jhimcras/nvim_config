@@ -67,6 +67,8 @@ local function win_state(win)
         -- Window-local directory (:lcd) decides how relative paths resolve.
         state.lcd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil
         state.altbuf = vim.fn.bufnr('#')
+        -- Column j/k aim for. getcurpos(win) is stale if the API moved another window's cursor.
+        state.curswant = vim.fn.winsaveview().curswant
         state.jumps, state.jumpidx = unpack(vim.fn.getjumplist())
         state.arglist = vim.fn.arglistid()
         if state.arglist ~= 0 then
@@ -410,7 +412,7 @@ local function apply_view(win, state)
     pcall(api.nvim_win_set_cursor, win, { row, state.cursor[2] })
     pcall(api.nvim_win_call, win, function()
         vim.fn.winrestview { topline = state.topline, lnum = row, col = state.cursor[2],
-            coladd = state.coladd, leftcol = state.leftcol, skipcol = state.skipcol }
+            coladd = state.coladd, curswant = state.curswant, leftcol = state.leftcol, skipcol = state.skipcol }
     end)
     set_options(true)
     -- A split never inherits 'winfixbuf'; set it last so restore_jumps can switch buffers.

@@ -516,3 +516,21 @@ class Windows(TmuxCase):
         self.assertEqual([2, "35"], self.lua("return {vim.fn.winnr(), vim.wo.colorcolumn}"))
         self.assertEqual("20", self.lua("return vim.wo[vim.fn.win_getid(1)].colorcolumn"))
         self.assert_no_errors()
+
+    def test_reopen_keeps_preferred_column_on_short_line(self):
+        line = "0123456789abcdefghijklmnopqrstuvwxyz\n"
+        self.file("main.txt", line + "x\n" + line)
+        self.command("edit")
+        self.command("rightbelow vsplit")
+        position = "return {vim.fn.winnr(), vim.fn.line('.'), vim.fn.col('.'), vim.fn.getcurpos()[5]}"
+        for keys, curswant, col in (("20|", 20, 20), ("$", 2147483647, 36)):
+            self.keys("g", "g", *keys, "j")
+            self.wait_lua(position, [2, 2, 1, curswant])
+            self.command("close")
+            self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+            self.command("Reopen")
+            self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+            self.assertEqual([2, 2, 1, curswant], self.lua(position))
+            self.keys("j")
+            self.wait_lua(position, [2, 3, col, curswant])
+        self.assert_no_errors()

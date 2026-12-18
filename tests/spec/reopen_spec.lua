@@ -119,6 +119,29 @@ describe('reopen', function()
         assert.are.equal(2, cur[2])
     end)
 
+    it('restores the preferred column of every window in a closed tab', function()
+        local path = vim.fn.tempname() .. '_curswant.txt'
+        local line = string.rep('x', 36)
+        vim.fn.writefile({ line, 'x', line }, path)
+        vim.cmd('tabnew ' .. vim.fn.fnameescape(path))
+        vim.cmd('normal! gg20|j')
+        vim.cmd('rightbelow vsplit')
+        local right = vim.api.nvim_get_current_win()
+        vim.cmd('wincmd h')
+        -- Moved from outside, so its preferred column is not recomputed yet.
+        vim.api.nvim_win_set_cursor(right, { 1, 33 })
+
+        vim.cmd('tabclose')
+        flush()
+        assert.is_true(reopen.restore())
+
+        vim.cmd('normal! j')
+        assert.are.same({ 3, 20 }, { vim.fn.line('.'), vim.fn.col('.') })
+        vim.cmd('wincmd l')
+        vim.cmd('normal! jj')
+        assert.are.same({ 3, 34 }, { vim.fn.line('.'), vim.fn.col('.') })
+    end)
+
     it('restores the width of a resized window', function()
         local path = fresh_file('size.txt')
         vim.cmd('vsplit ' .. vim.fn.fnameescape(path))
