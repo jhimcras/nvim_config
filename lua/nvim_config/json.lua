@@ -6,9 +6,22 @@ local byte = string.byte
 local quote, escape = byte('"'), byte('\\')
 local object_open, object_close = byte('{'), byte('}')
 local array_open, array_close = byte('['), byte(']')
-local space = byte(' ')
+local space, tab, carriage_return = byte(' '), byte('\t'), byte('\r')
+local colon, comma, newline = byte(':'), byte(','), byte('\n')
+local minus, zero, nine = byte('-'), byte('0'), byte('9')
 local upper_a, upper_z = byte('A'), byte('Z')
 local lower_a, lower_z = byte('a'), byte('z')
+
+-- Return the first byte at or after pos that is not whitespace. Like the other
+-- per-byte loops here it stays JIT-compiled; pattern matching per token does not.
+local function next_token(text, pos)
+    local token = byte(text, pos)
+    while token == space or (token and token >= tab and token <= carriage_return) do
+        pos = pos + 1
+        token = byte(text, pos)
+    end
+    return token
+end
 
 -- Find the first duplicate object key and non-standard number before jq can
 -- drop or coerce them. Leave syntax errors to jq.
@@ -31,7 +44,7 @@ local function check_json(text)
             end
             if pos > #text then break end
             local keys = stack[#stack]
-            if keys and text:find('^%s*:', pos + 1) then
+            if keys and next_token(text, pos + 1) == colon then
                 local key = text:sub(first + 1, pos - 1)
                 if escaped then
                     local ok, decoded = pcall(vim.json.decode, text:sub(first, pos))
@@ -56,22 +69,27 @@ local function check_json(text)
     return nil, bad
 end
 
--- jq replaces invalid UTF-8 bytes with U+FFFD, so reject them up front.
--- Each valid multibyte sequence becomes one ASCII byte; any byte >= 0x80 left
--- over is invalid (stray, overlong, surrogate or out-of-range sequence).
-local utf8_sequences = {
-    '[\194-\223][\128-\191]',
-    '\224[\160-\191][\128-\191]', '[\225-\236\238\239][\128-\191][\128-\191]',
-    '\237[\128-\159][\128-\191]',
-    '\240[\144-\191][\128-\191][\128-\191]', '[\241-\243][\128-\191][\128-\191][\128-\191]',
-    '\244[\128-\143][\128-\191][\128-\191]',
-}
-
+-- jq replaces invalid UTF-8 bytes with U+FFFD, so reject them up front. The
+-- byte loop is JIT-compiled; pattern matching over a large buffer is not.
 local function valid_utf8(text)
-    for _, sequence in ipairs(utf8_sequences) do
-        text = text:gsub(sequence, '.')
+    local pos = 1
+    while pos <= #text do
+        local lead = byte(text, pos)
+        if lead >= 0x80 then
+            if lead < 0xC2 or lead > 0xF4 then return false end
+            -- Narrower second byte: no overlong, surrogate or out-of-range sequence.
+            local low = lead == 0xE0 and 0xA0 or lead == 0xF0 and 0x90 or 0x80
+            local high = lead == 0xED and 0x9F or lead == 0xF4 and 0x8F or 0xBF
+            for _ = 1, lead < 0xE0 and 1 or lead < 0xF0 and 2 or 3 do
+                pos = pos + 1
+                local c = byte(text, pos)
+                if not c or c < low or c > high then return false end
+                low, high = 0x80, 0xBF
+            end
+        end
+        pos = pos + 1
     end
-    return not text:find('[\128-\255]')
+    return true
 end
 
 -- jq replaces an unpaired \uD800-\uDFFF escape with U+FFFD; return the first one.
@@ -103,11 +121,14 @@ local function lone_surrogate(text)
     return high
 end
 
--- Collect number literals outside strings, in document order, so jq output can
--- be checked against the input (jq clamps exponents beyond double range).
-local function numbers(text)
-    local list = {}
-    local pos = 1
+local function is_digit(token)
+    return token and token >= zero and token <= nine
+end
+
+-- Return the first number literal outside strings at or after pos and the
+-- position after it, so jq output can be checked against the input (jq clamps
+-- exponents beyond double range).
+local function next_number(text, pos)
     while pos <= #text do
         local token = byte(text, pos)
         if token == quote then
@@ -116,18 +137,17 @@ local function numbers(text)
                 if byte(text, pos) == escape then pos = pos + 1 end
                 pos = pos + 1
             end
-            pos = pos + 1
-        else
+        elseif is_digit(token) or (token == minus and is_digit(byte(text, pos + 1))) then
+            -- Plain integers ending at a comma or newline need no pattern match.
+            local last = pos
+            while is_digit(byte(text, last + 1)) do last = last + 1 end
+            local following = byte(text, last + 1)
+            if following == comma or following == newline then return text:sub(pos, last), last + 1 end
             local literal = text:match('^%-?%d+%.?%d*[eE]?[+-]?%d*', pos)
-            if literal then
-                list[#list + 1] = literal
-                pos = pos + #literal
-            else
-                pos = pos + 1
-            end
+            return literal, pos + #literal
         end
+        pos = pos + 1
     end
-    return list
 end
 
 -- Exact decimal value as "sign digits e exponent", independent of notation.
@@ -145,12 +165,18 @@ end
 -- Return the first input number literal with a leading zero (jq drops it) or
 -- whose value jq did not reproduce, and the reason.
 local function changed_number(input, output)
-    local before, after = numbers(input), numbers(output)
-    for i, literal in ipairs(before) do
-        if literal:find('^%-?0%d') then return literal, 'has a leading zero' end
-        if not after[i] or number_value(literal) ~= number_value(after[i]) then
-            return literal, 'cannot be preserved by jq'
+    local literal, pos = next_number(input, 1)
+    local after, after_pos = next_number(output, 1)
+    while literal do
+        -- jq never prints a leading zero, so an identical literal has none.
+        if literal ~= after then
+            if literal:find('^%-?0%d') then return literal, 'has a leading zero' end
+            if not after or number_value(literal) ~= number_value(after) then
+                return literal, 'cannot be preserved by jq'
+            end
         end
+        literal, pos = next_number(input, pos)
+        after, after_pos = next_number(output, after_pos or #output + 1)
     end
 end
 
@@ -162,6 +188,19 @@ local function multiple_values(out)
         if first ~= space and first ~= object_close and first ~= array_close then return true end
     end
     return false
+end
+
+local function split_lines(text)
+    local lines = {}
+    local first = 1
+    local last = text:find('\n', first, true)
+    while last do
+        lines[#lines + 1] = text:sub(first, last - 1)
+        first = last + 1
+        last = text:find('\n', first, true)
+    end
+    if first <= #text then lines[#lines + 1] = text:sub(first) end
+    return lines
 end
 
 local function run_jq(args, line1, line2)
@@ -185,17 +224,19 @@ local function run_jq(args, line1, line2)
         vim.notify('Invalid JSON value ' .. bad .. ': buffer left unchanged', vim.log.levels.WARN)
         return
     end
-    local out = vim.fn.systemlist(args, input)
+    -- system() plus split_lines() is faster than systemlist() on large output.
+    local output = vim.fn.system(args, input)
     if vim.v.shell_error ~= 0 then
-        vim.notify(table.concat(out, '\n'), vim.log.levels.ERROR)
+        vim.notify((output:gsub('\n$', '')), vim.log.levels.ERROR)
         return
     end
+    local out = split_lines(output)
     -- A json buffer holds one document; jsonl and untyped buffers may hold many.
     if vim.bo.filetype == 'json' and multiple_values(out) then
         vim.notify('Extra top-level JSON value: buffer left unchanged', vim.log.levels.WARN)
         return
     end
-    local changed, reason = changed_number(input, table.concat(out, '\n'))
+    local changed, reason = changed_number(input, output)
     if changed then
         vim.notify('JSON number ' .. changed .. ' ' .. reason .. ': buffer left unchanged', vim.log.levels.WARN)
         return
