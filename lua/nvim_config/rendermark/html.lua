@@ -7,6 +7,7 @@ local state_ns = vim.api.nvim_create_namespace('rendermark_html_state')
 local buffers = {}
 local searching = {}
 local paint_marks
+local code_span_query
 local styles = {
     mark = 'RendermarkHtmlMark',
     u = 'RendermarkHtmlUnderline',
@@ -19,8 +20,8 @@ local function put(buf, row, col, opts)
     if paint_marks then paint_marks[#paint_marks + 1] = id end
 end
 
-local function source_rows(buf, lines)
-    local skip, tables = {}, {}
+local function source_rows(buf, lines, has_backticks)
+    local skip, tables, inline_code = {}, {}, {}
     local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
     if ok and parser then
         local ok_query, query = pcall(vim.treesitter.query.parse, 'markdown',
@@ -42,6 +43,23 @@ local function source_rows(buf, lines)
                 end
             end
         end
+        if has_backticks and pcall(vim.treesitter.language.add, 'markdown_inline') then
+            code_span_query = code_span_query or vim.treesitter.query.parse('markdown_inline', '(code_span) @code')
+            parser:parse(true)
+            parser:for_each_tree(function(tree, language)
+                if language:lang() ~= 'markdown_inline' then return end
+                for _, node in code_span_query:iter_captures(tree:root(), buf) do
+                    local first, col, last, finish = node:range()
+                    if first < last then
+                        for row = first, last do
+                            inline_code[row] = inline_code[row] or {}
+                            local start = row == first and col + 1 or 1
+                            inline_code[row][start] = row == last and finish or #lines[row + 1]
+                        end
+                    end
+                end
+            end)
+        end
     end
     -- Fences inside <details> parse as raw HTML; detect them from source lines.
     local fence
@@ -59,25 +77,28 @@ local function source_rows(buf, lines)
             skip[i - 1] = true
         end
     end
-    return skip, tables
+    return skip, tables, inline_code
 end
 
 local function scan(buf, lines, old)
-    local has_html = false
+    local has_html, has_backticks
     for _, line in ipairs(lines) do
-        if line:find('<', 1, true) then has_html = true; break end
+        has_html = has_html or line:find('<', 1, true)
+        has_backticks = has_backticks or line:find('`', 1, true)
+        if has_html and has_backticks then break end
     end
     local result = { lines = lines, skip = {}, tables = {}, blocks = {}, rows = {}, starts = {}, ends = {} }
     if not has_html then return result end
 
-    result.skip, result.tables = source_rows(buf, lines)
+    local inline_code
+    result.skip, result.tables, inline_code = source_rows(buf, lines, has_backticks)
     local stack, active = {}, {}
     local in_comment = false
     for i, line in ipairs(lines) do
         local row = i - 1
         if not result.skip[row] then
             local tokens, conceal, repaired
-            tokens, in_comment, conceal, repaired = html_tokens.scan(line, in_comment)
+            tokens, in_comment, conceal, repaired = html_tokens.scan(line, in_comment, inline_code[row])
             local top = stack[#stack]
             local row_data
             if #tokens > 0 or repaired and next(repaired) then

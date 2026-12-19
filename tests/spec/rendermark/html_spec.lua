@@ -91,6 +91,19 @@ describe('rendermark HTML', function()
         assert.is_nil(has(3, function(d) return d.conceal == '' end))
     end)
 
+    it('leaves HTML literal across a code span and renders tags after it', function()
+        render({ 'Before `literal', '<mark>example</mark><br>` <u>real</u><br>after', 'End' })
+        for _, item in ipairs(marks(1)) do
+            if item[4].conceal or item[4].hl_group then
+                assert.is_true(item[3] >= #'<mark>example</mark><br>`')
+            end
+        end
+        assert.is_truthy(has(1, function(d) return d.hl_group == 'RendermarkHtmlUnderline' end))
+        local br = has(1, function(d) return d.virt_lines ~= nil end)
+        assert.equals(1, #br.virt_lines)
+        assert.equals('after', br.virt_lines[1][1][1])
+    end)
+
     it('leaves inline code tags literal', function()
         render({ '`<mark>literal</mark>` <mark>real</mark>' })
         local concealed = 0

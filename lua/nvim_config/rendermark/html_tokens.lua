@@ -43,10 +43,20 @@ local function inline_syntax(line)
     return syntax, conceal, repaired
 end
 
-function M.scan(line, in_comment)
+function M.scan(line, in_comment, inline_code)
     local tokens = {}
     if not in_comment and not line:find('<', 1, true) then return tokens, false, {} end
-    local syntax, conceal, repaired = inline_syntax(line)
+    local source = line
+    -- A delimiter from another row cannot open a new span in the line parser.
+    if inline_code then
+        for first, last in pairs(inline_code) do
+            source = source:sub(1, first - 1) .. string.rep('x', last - first + 1) .. source:sub(last + 1)
+        end
+    end
+    local syntax, conceal, repaired = inline_syntax(source)
+    if inline_code then
+        for first, last in pairs(inline_code) do syntax[first] = last end
+    end
     local from = 1
     while from <= #line do
         local first = in_comment and from or line:find('<', from, true)
