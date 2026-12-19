@@ -1,3 +1,5 @@
+import time
+
 from tmux_case import TmuxCase
 
 
@@ -171,6 +173,78 @@ class ReadModeRepeatAndSplit(TmuxCase):
         self.wait_lua(mark, [1, 6, 12])
         self.keys("n")
         self.wait_lua(mark, [1, 18, 24])
+
+    def test_command_after_backward_search_keeps_match(self):
+        self.file("main.txt", "start\n" + "TOKEN " * 5 + "\nend\n")
+        self.command("edit main.txt")
+        self.enter_read()
+        self.keys("G")
+        self.wait_lua("return vim.fn.line('.')", 3)
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "?TOKEN?e")
+        self.keys("Enter")
+        mark = ("local m = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, "
+                "0, -1, {details = true})[1] return m and {m[2], m[3], m[4].end_col}")
+        self.wait_lua(mark, [1, 24, 29])
+        self.command("echo 'ack'")
+        self.assertEqual([1, 24, 29], self.lua(mark))
+        self.keys("n")
+        self.wait_lua(mark, [1, 18, 23])
+
+    def test_repeat_on_dense_line_is_fast(self):
+        count = 10000
+        self.file("main.txt", "header\n" + "TOKEN " * count + "\nfooter\n")
+        self.command("edit main.txt")
+        self.command("set nowrap")
+        self.keys("G")
+        self.wait_lua("return vim.fn.line('.')", 3)
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "?TOKEN?e")
+        self.keys("Enter")
+        cursor_col = "return vim.api.nvim_win_get_cursor(0)[2]"
+        col = (count - 1) * 6 + 4
+        self.wait_lua(cursor_col, col)
+        self.wait_screen("?/?")
+        moves = []
+        for _ in range(3):
+            col -= 1
+            start = time.monotonic()
+            self.keys("h")
+            while self.lua(cursor_col) != col:
+                self.assertLess(time.monotonic() - start, 5)
+                time.sleep(0.005)
+            moves.append((time.monotonic() - start) * 1000)
+        self.assertLessEqual(sorted(moves)[1], 100, moves)
+
+        self.enter_read()
+        self.keys("G")
+        self.wait_lua("return vim.fn.line('.')", 3)
+        self.tmux("send-keys", "-t", "test:0.0", "-l", "?TOKEN?e")
+        self.keys("Enter")
+        mark = ("local m = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_get_namespaces().read_mode_search, "
+                "0, -1, {details = true})[1] return m and {m[2], m[3], m[4].end_col}")
+        col = (count - 1) * 6
+        self.wait_lua(mark, [1, col, col + 5])
+        repeats, commands = [], []
+        for _ in range(3):
+            col -= 6
+            start = time.monotonic()
+            self.keys("n")
+            while self.lua(mark) != [1, col, col + 5]:
+                self.assertLess(time.monotonic() - start, 5)
+                time.sleep(0.005)
+            repeats.append((time.monotonic() - start) * 1000)
+        for number in range(1, 4):
+            col -= 6
+            self.keys("n")
+            start = time.monotonic()
+            self.tmux("send-keys", "-t", "test:0.0", "-l", f":echo 'ACK' . {number}")
+            self.keys("Enter")
+            while f"ACK{number}" not in self.screen():
+                self.assertLess(time.monotonic() - start, 5)
+                time.sleep(0.005)
+            commands.append((time.monotonic() - start) * 1000)
+            self.wait_lua(mark, [1, col, col + 5])
+        self.assertLessEqual(sorted(repeats)[1], 100, repeats)
+        self.assertLessEqual(sorted(commands)[1], 100, commands)
 
     def test_line_offset_search_highlights_landed_match(self):
         # Native n with /pat/+1 searches on from the landing line (3, col 0) and

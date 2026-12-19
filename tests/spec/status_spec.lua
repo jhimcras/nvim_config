@@ -169,10 +169,15 @@ describe('statusline search count cap', function()
         return components.make_statusline_text(buf, vim.api.nvim_get_current_win(), components.search_count)
     end
 
-    it('counts at most 9999 matches and keeps the timeout', function()
+    it('bounds both match count and redraw time', function()
         render({ current = 1, total = 3 })
         assert.equals(9999, args.maxcount)
-        assert.equals(1000, args.timeout)
+        assert.equals(20, args.timeout)
+    end)
+
+    it('shows unknown counts when searchcount times out', function()
+        assert.is_truthy(render({ current = 1, total = 27, incomplete = 1 }):find('?/?', 1, true))
+        assert.is_truthy(render({ current = 0, total = 0, incomplete = 1 }):find('?/?', 1, true))
     end)
 
     it('shows counts past the cap as >9999', function()

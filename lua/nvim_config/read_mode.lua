@@ -214,6 +214,7 @@ local function find_match(win, pos, pattern, search)
         return nil
     end
     local target -- byte col the matched start (or last char) should sit at
+    local end_from, end_to -- match ends in [from, to) have their last char at `target`
     if off.kind == 'line' then
         local m = search and replay_line_search(win, pattern, search, off.off, lnum)
         if m then
@@ -228,6 +229,7 @@ local function find_match(win, pos, pattern, search)
         local ci = vim.fn.charidx(line, col) - off.off
         if ci >= 0 and ci < vim.fn.strchars(line) then
             target = vim.fn.byteidx(line, ci)
+            end_from, end_to = vim.fn.byteidx(line, ci + 1), vim.fn.byteidx(line, ci + 2)
         end
     end
     if target then
@@ -235,11 +237,12 @@ local function find_match(win, pos, pattern, search)
         local within
         for _, m in ipairs(ok and ms or {}) do
             local s, e = m.byteidx, m.byteidx + #m.text
-            local anchor = s
+            local hit = s == target
             if off.kind == 'end' and e > s then
-                anchor = vim.fn.byteidx(line, vim.fn.charidx(line, e) - 1)
+                -- No charidx() per match: each call rescans the whole line.
+                hit = end_from ~= -1 and e >= end_from and (end_to == -1 or e < end_to)
             end
-            if anchor == target then
+            if hit then
                 return { lnum - 1, s, e }
             end
             if not within and s <= target and target < e then
@@ -532,7 +535,7 @@ function M.setup()
     local typed_search = nil
     vim.api.nvim_create_autocmd('CmdlineEnter', {
         group = group,
-        pattern = { '/', '?' },
+        pattern = { '/', '\\?' }, -- a bare '?' is a glob that also matches ':'
         callback = function()
             typed_search = { from = vim.api.nvim_win_get_cursor(0), count = vim.v.count1 }
         end,
@@ -541,7 +544,7 @@ function M.setup()
     -- The jump lands after the cmdline closes; read the cursor a tick later.
     vim.api.nvim_create_autocmd('CmdlineLeave', {
         group = group,
-        pattern = { '/', '?' },
+        pattern = { '/', '\\?' },
         callback = function()
             if vim.v.event.abort then
                 return

@@ -239,6 +239,28 @@ describe('read_mode', function()
         assert.is_true(has_comment_chunk())
     end)
 
+    it('finds the end-offset match across multibyte and combining characters', function()
+        read_mode.setup()
+        local win = vim.api.nvim_get_current_win()
+        local buf = vim.api.nvim_get_current_buf()
+        -- Three matches of 한 + e with a combining accent, 6 bytes each.
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'x', ('한e\204\129 '):rep(3) })
+        read_mode.enter(win)
+        local ns = vim.api.nvim_get_namespaces().read_mode_search
+        local function mark()
+            local m = vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })[1]
+            return m and { m[2], m[3], m[4].end_col }
+        end
+
+        vim.api.nvim_feedkeys('/한e\204\129/e\r', 'nx', false)
+        vim.wait(200, function() return mark() ~= nil end)
+        assert.are.same({ 1, 0, 6 }, mark())
+        vim.api.nvim_feedkeys('n', 'mx', false)
+        vim.wait(200, function() return mark()[2] == 7 end)
+        assert.are.same({ 1, 7, 13 }, mark())
+        read_mode.exit(win)
+    end)
+
     it('falls through to a pre-existing global <Esc> mapping once READ mode is inactive again', function()
         -- Regression: read_mode's permanent buffer-local <Esc> must delegate to
         -- the previous <Esc> mapping when inactive.
