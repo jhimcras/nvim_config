@@ -277,10 +277,13 @@ local function on_win_closed(ev)
     if not snap then return end
 
     local state = snap.states[win] or win_state(win)
-    -- The window's location list is freed with it; keep a copy for the restore.
+    -- The window's location lists are freed with it; keep a copy for the restore.
     if state.buftype ~= 'quickfix' then
-        local list = vim.fn.getloclist(win, { all = 1 })
-        if list.size > 0 then state.loclist = list end
+        state.loclists = {}
+        for nr = 1, vim.fn.getloclist(win, { nr = '$' }).nr do
+            state.loclists[nr] = vim.fn.getloclist(win, { nr = nr, items = 0, title = 0, idx = 0 })
+        end
+        state.loclist_nr = vim.fn.getloclist(win, { nr = 0 }).nr
     end
     state.diff_peers = {}
     for w, st in pairs(snap.states) do
@@ -436,13 +439,21 @@ local function restore_loclist(state, prev)
     return true
 end
 
--- A split inherits the origin's location list; give `win` its own (or none).
-local function restore_own_loclist(win, state)
-    if state.loclist then
-        vim.fn.setloclist(win, {}, ' ', { items = state.loclist.items, title = state.loclist.title })
-        vim.fn.setloclist(win, {}, 'a', { idx = state.loclist.idx })
-    else
-        vim.fn.setloclist(win, {}, 'f')
+-- A split inherits the origin's location lists; give `win` its own (or none).
+local function restore_own_loclists(win, state)
+    vim.fn.setloclist(win, {}, 'f')
+    if not state.loclists then return end
+    -- The inherited 'lhistory' may be too small. Raise the window's global value too:
+    -- Neovim crashes on :new from a window holding more lists than that.
+    if state.options.lhistory and #state.loclists > vim.wo[win].lhistory then
+        vim.wo[win].lhistory = state.options.lhistory
+    end
+    for _, list in ipairs(state.loclists) do
+        vim.fn.setloclist(win, {}, ' ', { items = list.items, title = list.title })
+        vim.fn.setloclist(win, {}, 'a', { idx = list.idx })
+    end
+    if state.loclist_nr < #state.loclists then
+        api.nvim_win_call(win, function() vim.cmd('silent ' .. state.loclist_nr .. 'lhistory') end)
     end
 end
 
@@ -516,7 +527,7 @@ local function restore_win(entry)
         pcall(vim.cmd, 'close')
         return false
     end
-    restore_own_loclist(win, state)
+    restore_own_loclists(win, state)
     if state.diff then
         -- Closing one side switched diff off in the survivors too.
         for _, peer in ipairs(state.diff_peers or {}) do diffthis(peer) end
@@ -579,7 +590,7 @@ local function restore_tab(entry)
         local state = snap.states[old]
         if state and fill_buffer(win, state) then
             restored = restored + 1
-            restore_own_loclist(win, state)
+            restore_own_loclists(win, state)
         end
     end
     for old, win in pairs(mapping) do

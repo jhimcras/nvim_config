@@ -332,6 +332,35 @@ class Windows(TmuxCase):
         self.command("wincmd h")
         self.assertEqual(1, self.lua("return vim.fn.getloclist(0, {size = 0}).size"))
 
+    def test_reopen_restores_location_list_history(self):
+        self.file("main.txt", "alpha\nbravo\n")
+        self.command("edit")
+        self.command("vsplit")
+        self.command("lvimgrep /alpha/ main.txt")
+        self.command("lvimgrep /bravo/ main.txt")
+        current = ("local list = vim.fn.getloclist(0, {nr = 0, items = 0}) "
+                   "return {list.nr, vim.fn.getloclist(0, {nr = '$'}).nr, list.items[1].text}")
+        self.command("lolder")
+        self.assertEqual([1, 2, "alpha"], self.lua(current))
+        self.command("lnewer")
+        self.assertEqual([2, 2, "bravo"], self.lua(current))
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+        self.assertEqual([2, 2, "bravo"], self.lua(current))
+        self.command("lolder 1")
+        self.assertEqual([1, 2, "alpha"], self.lua(current))
+        # Closed while an older list is selected.
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+        self.assertEqual([1, 2, "alpha"], self.lua(current))
+        self.command("lnewer")
+        self.assertEqual([2, 2, "bravo"], self.lua(current))
+        self.assertEqual("", self.lua("return vim.v.errmsg"))
+
     def test_reopen_restores_diff_mode(self):
         self.file("left.txt", "header\nvalue: before\nfooter\n")
         self.file("right.txt", "header\nvalue: after\nfooter\n")

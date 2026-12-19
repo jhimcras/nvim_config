@@ -331,6 +331,80 @@ describe('reopen', function()
         assert.are.equal('a target', vim.fn.getloclist(awin)[1].text)
     end)
 
+    local function add_loclist(path, title, count, idx)
+        local items = {}
+        for i = 1, count do items[i] = { filename = path, lnum = i, text = title .. i } end
+        vim.fn.setloclist(0, {}, ' ', { nr = '$', title = title, items = items })
+        if count > 0 then vim.fn.setloclist(0, {}, 'a', { idx = idx }) end
+    end
+
+    local function loclist_history(win)
+        local lists = { cur = vim.fn.getloclist(win, { nr = 0 }).nr }
+        for nr = 1, vim.fn.getloclist(win, { nr = '$' }).nr do
+            local list = vim.fn.getloclist(win, { nr = nr, title = 0, size = 0, idx = 0 })
+            lists[nr] = { list.title, list.size, list.idx }
+        end
+        return lists
+    end
+
+    it('restores the location list history with an empty list selected', function()
+        local path = fresh_file('history.txt')
+        vim.cmd('edit ' .. vim.fn.fnameescape(path))
+        vim.cmd('vsplit')
+        vim.fn.setloclist(0, {}, 'f')
+        add_loclist(path, 'old', 3, 2)
+        add_loclist(path, 'empty', 0)
+        add_loclist(path, 'new', 2, 2)
+        vim.cmd('silent lolder')
+        local before = loclist_history(0)
+        assert.are.same({ cur = 2, { 'old', 3, 2 }, { 'empty', 0, 0 }, { 'new', 2, 2 } }, before)
+
+        vim.cmd('close')
+        flush()
+        assert.is_true(reopen.restore())
+        assert.are.same(before, loclist_history(0))
+    end)
+
+    it('restores the location list history of every window in a closed tab', function()
+        local path = fresh_file('history_tab.txt')
+        vim.cmd('tabedit ' .. vim.fn.fnameescape(path))
+        vim.fn.setloclist(0, {}, 'f')
+        add_loclist(path, 'left old', 2, 2)
+        add_loclist(path, 'left new', 1, 1)
+        vim.cmd('silent lolder')
+        local left = loclist_history(0)
+        vim.cmd('rightbelow vsplit')
+        vim.fn.setloclist(0, {}, 'f')
+        add_loclist(path, 'right', 1, 1)
+        local right = loclist_history(0)
+
+        vim.cmd('tabclose')
+        flush()
+        assert.is_true(reopen.restore())
+        local wins = vim.api.nvim_tabpage_list_wins(0)
+        assert.are.equal(wins[2], vim.api.nvim_get_current_win())
+        assert.are.same(left, loclist_history(wins[1]))
+        assert.are.same(right, loclist_history(wins[2]))
+    end)
+
+    it('restores the location list history beside a window with a smaller lhistory', function()
+        if vim.fn.exists('+lhistory') == 0 then return end
+        local path = fresh_file('history_limit.txt')
+        vim.cmd('edit ' .. vim.fn.fnameescape(path))
+        vim.cmd('vsplit')
+        vim.fn.setloclist(0, {}, 'f')
+        add_loclist(path, 'old', 2, 2)
+        add_loclist(path, 'new', 1, 1)
+        local before = loclist_history(0)
+        vim.wo[vim.fn.win_getid(vim.fn.winnr('#'))].lhistory = 1
+
+        vim.cmd('close')
+        flush()
+        assert.is_true(reopen.restore())
+        assert.are.same(before, loclist_history(0))
+        assert.are.equal(10, vim.go.lhistory)
+    end)
+
     it('caps the stack at ten entries', function()
         for i = 1, 14 do
             vim.cmd('vsplit ' .. vim.fn.fnameescape(fresh_file('cap' .. i .. '.txt')))
