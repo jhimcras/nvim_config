@@ -213,7 +213,7 @@ function M.get_layout_sig()
   return table.concat(s, '|')
 end
 
-local ANCHOR_FILETYPES = { markdown = true, rmd = true, quarto = true, vimwiki = true }
+local ANCHOR_FILETYPES = { markdown = true, ['markdown.mdx'] = true, rmd = true, quarto = true, vimwiki = true }
 
 local function tab_has_image_win()
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -398,7 +398,8 @@ function M._init()
   vim.api.nvim_create_autocmd({ 'BufEnter', 'BufWritePost' }, {
     group = autocmd_group,
     callback = function(args)
-      if vim.bo[args.buf].filetype == 'markdown' then
+      local filetype = vim.bo[args.buf].filetype
+      if filetype == 'markdown' or filetype == 'markdown.mdx' then
         wikisearch.invalidate(args.buf, args.event == 'BufEnter' and 'enter' or 'write')
       end
     end,

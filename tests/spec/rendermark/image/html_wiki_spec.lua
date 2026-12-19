@@ -28,7 +28,7 @@ describe('find_image_links: HTML <img>', function()
   it('reads src in double, single and no quotes, in any case, several per line', function()
     local text = [=[<img src="a.png"> x <IMG SRC='b.png' /> <Img alt=t src=c.png/> end]=]
     local links = scan.find_image_links(text)
-    assert.same({ 'a.png', 'b.png', 'c.png' }, raws(links))
+    assert.same({ 'a.png', 'b.png', 'c.png/' }, raws(links))
     assert.same({ 1, #'<img src="a.png">' }, { links[1][1], links[1][2] })
     assert.equals('<IMG SRC=\'b.png\' />', text:sub(links[2][1], links[2][2]))
     assert.equals('<Img alt=t src=c.png/>', text:sub(links[3][1], links[3][2]))
@@ -172,6 +172,44 @@ describe('HTML and wiki images in a document', function()
       assert.same({}, collect())
     end)
 
+    it('decodes numeric HTML character references in local paths', function()
+      write(dir .. '/docs/my_pic.png')
+      open({ '<img src="my&#95;pic.png">', '<img src="my&#x5f;pic.png">' })
+      local found = collect()
+      assert.equals(2, #found)
+      for _, item in ipairs(found) do
+        assert.equals(dir .. '/docs/my_pic.png', item.path)
+        assert.is_nil(item.error)
+      end
+    end)
+
+    it('treats a slash as part of an unquoted value unless separated by whitespace', function()
+      open({ '<img src=pic.png/>', '<img src=pic.png />' })
+      local found = collect()
+      assert.equals(2, #found)
+      assert.equals('pic.png/', found[1].raw_path)
+      assert.equals('not_found', found[1].error)
+      assert.equals(dir .. '/docs/pic.png', found[2].path)
+      assert.is_nil(found[2].error)
+    end)
+
+    it('skips image examples inside another tag, zero-sized images and host-relative URLs', function()
+      open({
+        [=[<div title='<img src="pic.png">'>text</div>]=],
+        '<img src="pic.png" height="0">',
+        '<img src="//example.invalid/x.png">',
+        '![remote](//example.invalid/x.png)',
+        '<img src="pic.png" width="50p">',
+        '<img src="pic.png" width="50x">',
+        '<img src="pic.png" width="50px">',
+      })
+      local found = collect()
+      assert.equals(3, #found)
+      assert.is_nil(found[1].native_width)
+      assert.is_nil(found[2].native_width)
+      assert.equals(50, found[3].native_width)
+    end)
+
     it('ignores code spans and fenced code blocks', function()
       open({ '`<img src="pic.png">` x', '```html', '<img src="pic.png">', '```', '<img src="pic.png">' })
       local found = collect()
@@ -229,6 +267,25 @@ describe('HTML and wiki images in a document', function()
       assert.equals(0, wikisearch.stats.started)
     end)
 
+    it('recovers a valid embed after an incomplete wiki opener', function()
+      open({ '![[unfinished ![[pic.png]]' })
+      local found = collect()
+      assert.equals(1, #found)
+      assert.equals(dir .. '/docs/pic.png', found[1].path)
+    end)
+
+    it('decodes a bare wiki name when the literal local filename is absent', function()
+      write(dir .. '/docs/local name.png')
+      write(dir .. '/docs/exact%20name.png')
+      write(dir .. '/docs/exact name.png')
+      open({ '![[local%20name.png]] ![[exact%20name.png]]' })
+      local found = collect()
+      assert.equals(2, #found)
+      assert.equals(dir .. '/docs/local name.png', found[1].path)
+      assert.equals(dir .. '/docs/exact%20name.png', found[2].path)
+      assert.equals(0, wikisearch.stats.started)
+    end)
+
     it('finds a bare name in the document folder without any search', function()
       open({ '![[pic.png]]' })
       local found = collect()
@@ -257,6 +314,20 @@ describe('HTML and wiki images in a document', function()
       assert.equals(dir .. '/assets/deep/shot.png', found[1].path)
       assert.is_nil(found[1].error)
       assert.equals(1, wikisearch.stats.started) -- the answer came from the cache
+    end)
+
+    it('looks past a same-named directory and finds a decoded project filename', function()
+      vim.fn.mkdir(dir .. '/docs/real image.png', 'p')
+      write(dir .. '/assets/real image.png')
+      open({ '![[real%20image.png]] ![[real image.png]]' })
+      assert.same({}, collect())
+      wait_for(function() return ready > 0 end)
+      local found = collect()
+      assert.equals(2, #found)
+      for _, item in ipairs(found) do
+        assert.equals(dir .. '/assets/real image.png', item.path)
+        assert.is_nil(item.error)
+      end
     end)
 
     it('merges requests made while the walk is running', function()

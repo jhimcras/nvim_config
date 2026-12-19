@@ -42,7 +42,7 @@ end
 -- others only when it does not exist.
 function M.resolve_image_path(buf, raw_path)
   raw_path = raw_path:match('^<(.*)>$') or raw_path
-  if raw_path == '' or raw_path:match('^%a[%w+.-]*://') or raw_path:match('^[dD][aA][tT][aA]:') then return nil end
+  if raw_path == '' or raw_path:match('^//[^/]') or raw_path:match('^%a[%w+.-]*://') or raw_path:match('^[dD][aA][tT][aA]:') then return nil end
   local seen, variants = {}, {}
   local function add(path)
     if not seen[path] then seen[path] = true; variants[#variants + 1] = path end
@@ -109,23 +109,48 @@ function M.resolve_wiki_image(buf, target)
     local path = M.resolve_image_path(buf, target)
     return path
   end
+  local decoded = percent_decode(target)
   local path = absolutize(buf, target)
-  if vim.uv.fs_stat(path) then return path end
-  local found = wikisearch.lookup(buf, vim.fn.fnamemodify(path, ':h'), target)
+  local decoded_path = absolutize(buf, decoded)
+  if vim.fn.filereadable(path) == 1 then return path end
+  if decoded ~= target and vim.fn.filereadable(decoded_path) == 1 then return decoded_path end
+  local dir = vim.fn.fnamemodify(path, ':h')
+  local found = wikisearch.lookup(buf, dir, target)
   if not found then return nil, 'pending' end
+  if found.error == 'not_found' and decoded ~= target then
+    found = wikisearch.lookup(buf, dir, decoded)
+    if not found then return nil, 'pending' end
+  end
   if found.path then return found.path end
-  return path, found.error
+  return decoded_path, found.error
 end
 
 -- Byte ranges { first, last } (1-based, inclusive) of inline code spans.
 local function code_spans(text)
-  local spans, opening = {}, nil
-  for pos, ticks in text:gmatch('()(`+)') do
-    if opening and #ticks == opening.len then
-      spans[#spans + 1] = { opening.pos, pos + #ticks - 1 }
-      opening = nil
-    elseif not opening then
-      opening = { pos = pos, len = #ticks }
+  local spans, ticks = {}, {}
+  local next_tick, last = {}, {}
+  for pos, run in text:gmatch('()(`+)') do
+    ticks[#ticks + 1] = { pos = pos, len = #run }
+  end
+  for i = #ticks, 1, -1 do
+    next_tick[i] = last[ticks[i].len]
+    last[ticks[i].len] = i
+  end
+  local i = 1
+  while i <= #ticks do
+    local tick = ticks[i]
+    local escaped = docindex.escaped(text, tick.pos)
+    local close = next_tick[i]
+    if escaped then
+      close = last[tick.len - 1]
+      -- An escaped first backtick leaves the rest of its run eligible.
+      while close and close <= i do close = next_tick[close] end
+    end
+    if close then
+      spans[#spans + 1] = { tick.pos + (escaped and 1 or 0), ticks[close].pos + ticks[close].len - 1 }
+      i = close + 1
+    else
+      i = i + 1
     end
   end
   return spans
@@ -146,7 +171,7 @@ local function inline_destination(text, pos)
   pos = text:find('[^ \t]', pos) or #text + 1
   local raw
   if text:sub(pos, pos) == '<' then
-    local close = text:find('>', pos + 1, true)
+    local close = docindex.closing(text, pos + 1, '>')
     if not close then return nil end
     raw, pos = text:sub(pos + 1, close - 1), close + 1
   else
@@ -154,7 +179,9 @@ local function inline_destination(text, pos)
     while i <= #text do
       local c = text:byte(i)
       if c == 32 or c == 9 then break end
-      if c == 40 then
+      if c == 92 and text:sub(i + 1, i + 1):match('%p') then
+        i = i + 1
+      elseif c == 40 then
         depth = depth + 1
       elseif c == 41 then
         if depth == 0 then break end
@@ -168,14 +195,14 @@ local function inline_destination(text, pos)
   local after = text:find('[^ \t]', pos) or #text + 1
   local opener = text:sub(after, after)
   if after > pos and (opener == '"' or opener == "'" or opener == '(') then
-    local close = text:find(opener == '(' and ')' or opener, after + 1, true)
+    local close = docindex.title_end(text, after)
     if not close then return nil end
     pos = text:find('[^ \t]', close + 1) or #text + 1
   else
     pos = after
   end
   if text:sub(pos, pos) ~= ')' then return nil end
-  return raw, pos
+  return docindex.unescape(raw), pos
 end
 
 -- Whether a line may hold an image at all: `![` covers markdown, reference and
@@ -199,6 +226,11 @@ local function wiki_links(text, links)
     if not s then break end
     local close = text:find(']]', s + 3, true)
     if not close then break end
+    local nested = text:find('![[', s + 3, true)
+    if nested and nested < close then
+      at = nested
+      goto continue_wiki
+    end
     local parts = vim.split(text:sub(s + 3, close - 1), '\\?|')
     local target = vim.trim(parts[1]:match('^[^#]*')):gsub('^<(.*)>$', '%1')
     if target ~= '' and not target:find('[%[%]]') and wikisearch.is_image_name(target) then
@@ -213,15 +245,26 @@ local function wiki_links(text, links)
       links[#links + 1] = { s, close + 1, target, nil, meta }
     end
     at = close + 2
+    ::continue_wiki::
   end
 end
 
 local ENTITIES = { amp = '&', lt = '<', gt = '>', quot = '"', apos = "'" }
 
+local function decode_entities(value)
+  return (value:gsub('&(#?[%w]+);', function(entity)
+    local decimal = entity:match('^#(%d+)$')
+    local hex = entity:match('^#[xX](%x+)$')
+    local n = decimal and tonumber(decimal) or hex and tonumber(hex, 16)
+    if not n then return ENTITIES[entity] end
+    if n == 0 or n > 0x10ffff or (n >= 0xd800 and n <= 0xdfff) then return '�' end
+    return vim.fn.nr2char(n)
+  end))
+end
+
 -- Attributes of the `<img …>` tag starting at `s` (lower-cased names) and the
 -- index of its closing '>', or nil when the tag does not close on this line.
-local function html_img_tag(text, s)
-  local i = s + 4
+local function html_tag(text, i)
   local attrs = {}
   while true do
     i = text:find('%S', i)
@@ -244,8 +287,6 @@ local function html_img_tag(text, s)
           value, i = text:sub(eq + 1, stop - 1), stop + 1
         else
           local bare, stop = text:match('^([^%s>]*)()', eq)
-          -- `src=a.png/>`: the slash belongs to the tag, not the value.
-          if bare:sub(-1) == '/' and text:sub(stop, stop) == '>' then bare = bare:sub(1, -2) end
           value, i = bare, stop
         end
       else
@@ -259,42 +300,59 @@ end
 
 -- A CSS pixel size: `300` or `300px` (percentages and other units are ignored).
 local function css_pixels(value)
-  local n = value and value:match('^%s*(%d+)%s*[pP]?[xX]?%s*$')
-  return n and tonumber(n) or nil
+  if not value then return nil end
+  value = vim.trim(value)
+  return tonumber(value:match('^(%d+)$') or value:match('^(%d+)%s*[pP][xX]$'))
 end
 
--- Byte ranges of same-line `<!-- … -->` comments.
-local function comment_spans(text)
-  local spans, at = {}, 1
+-- The scanner accepts images only in actual tags, outside comments and
+-- other tags' attribute values.
+local function html_links(text, links, spans)
+  local at = 1
   while true do
-    local s = text:find('<!--', at, true)
+    local s = text:find('<', at, true)
     if not s then break end
-    local _, e = text:find('-->', s + 4, true)
-    spans[#spans + 1] = { s, e or #text }
-    at = (e or #text) + 1
-  end
-  return spans
-end
-
--- `<img src="…" width=…>` as { s, e, src, nil, meta }. The tag must be complete
--- on this line; a tag split over several lines is not seen (the scan is per line).
-local function html_links(text, links)
-  if not text:find('<', 1, true) then return end
-  local at, comments = 1, nil
-  while true do
-    local s = text:find('<[iI][mM][gG][%s/>]', at)
-    if not s then break end
-    local attrs, e = html_img_tag(text, s)
-    local src = attrs and attrs.src and attrs.src:gsub('&(%a+);', ENTITIES)
-    if src and vim.trim(src) ~= '' then
-      comments = comments or comment_spans(text)
-      if not in_code_span(comments, s) then
-        local meta = { html = true, want_width = css_pixels(attrs.width), want_height = css_pixels(attrs.height) }
-        links[#links + 1] = { s, e, vim.trim(src), nil, meta }
-      end
-      at = e + 1
+    at = s + 1
+    if in_code_span(spans, s) or docindex.escaped(text, s) then goto continue_tag end
+    if text:sub(s, s + 3) == '<!--' then
+      local _, e = text:find('-->', s + 4, true)
+      at = (e or #text) + 1
+      spans[#spans + 1] = { s, at - 1 }
     else
-      at = s + 4
+      local name, attrs_at = text:match('^</?([%a][%w-]*)()', s)
+      if name and text:sub(attrs_at, attrs_at):match('[%s/>]') then
+        local attrs, e = html_tag(text, attrs_at)
+        if e then
+          at = e + 1
+          local src = attrs.src and vim.trim(decode_entities(attrs.src))
+          if name:lower() == 'img' and text:sub(s + 1, s + 1) ~= '/' and src and src ~= '' then
+            local width, height = css_pixels(attrs.width), css_pixels(attrs.height)
+            if width ~= 0 and height ~= 0 then
+              local meta = { html = true, want_width = width, want_height = height }
+              links[#links + 1] = { s, e, src, nil, meta }
+            end
+          end
+          spans[#spans + 1] = { s + 1, e }
+        end
+      end
+    end
+    ::continue_tag::
+  end
+end
+
+-- Protect link destinations and titles, while allowing images in link text.
+local function link_destinations(text, spans)
+  local at = 1
+  while true do
+    local s = text:find('[', at, true)
+    if not s then break end
+    at = s + 1
+    if not in_code_span(spans, s) and not docindex.escaped(text, s) then
+      local close = docindex.bracket_end(text, s)
+      if close and text:sub(close + 1, close + 1) == '(' then
+        local _, e = inline_destination(text, close + 2)
+        if e then spans[#spans + 1] = { close + 1, e } end
+      end
     end
   end
 end
@@ -305,15 +363,26 @@ end
 -- `![alt](path "title")` always counts. `![alt][ref]`, `![ref][]` and `![ref]`
 -- count only when `defs` (label -> destination, or a function returning it)
 -- defines the label.
-local function find_image_links(text, defs)
+local function find_image_links(text, defs, protected, continuation)
   local links = {}
   if not has_image_candidate(text) then return links end
-  if text:find('![[', 1, true) then wiki_links(text, links) end
+  local spans = code_spans(text)
+  for _, span in ipairs(protected or {}) do spans[#spans + 1] = span end
+  html_links(text, links, spans)
+  if text:find('![', 1, true) then
+    if text:find('](', 1, true) then link_destinations(text, spans) end
+    if text:find('![[', 1, true) then wiki_links(text, links) end
+  end
   local search_at = 1
   while search_at <= #text do
-    local s, bracket_end, alt = text:find('!%[([^%]]*)%]', search_at)
+    local s = text:find('![', search_at, true)
     if not s then break end
-    local e, raw, ref
+    search_at = s + 2
+    if in_code_span(spans, s) or docindex.escaped(text, s) then goto continue_image end
+    local bracket_end = docindex.bracket_end(text, s + 1)
+    if not bracket_end then goto continue_image end
+    local alt = text:sub(s + 2, bracket_end - 1)
+    local e, raw, ref, multiline
     local following = text:sub(bracket_end + 1, bracket_end + 1)
     if text:sub(s + 2, s + 2) == '[' then
       e = nil -- a `![[…]]` embed, handled by wiki_links
@@ -322,8 +391,13 @@ local function find_image_links(text, defs)
       if dest then e, raw = close, dest end
     elseif defs then
       if following == '[' then
-        local label, after = text:match('^%[([^%]]*)%]()', bracket_end + 1)
-        if label then ref, e = label ~= '' and label or alt, after - 1 end
+        local label_end = docindex.bracket_end(text, bracket_end + 1)
+        if label_end then
+          local label = text:sub(bracket_end + 2, label_end - 1)
+          ref, e = label ~= '' and label or alt, label_end
+        elseif continuation and continuation.col == s - 1 then
+          ref, e, multiline = continuation.label, #text, continuation
+        end
       else
         ref, e = alt, bracket_end
       end
@@ -334,22 +408,19 @@ local function find_image_links(text, defs)
       end
     end
     if e then
-      links[#links + 1] = { s, e, raw, ref }
+      links[#links + 1] = { s, e, raw, ref, nil, multiline }
       search_at = e + 1
-    else
-      search_at = s + 2
     end
+    ::continue_image::
   end
-  html_links(text, links)
   if #links == 0 then return links end
 
   -- Text order; a link inside an earlier one (an <img> in an alt text) or in
   -- inline code is dropped. A link inside inline code is literal text.
   table.sort(links, function(a, b) return a[1] < b[1] end)
-  local spans = code_spans(text)
   local kept, last_end = {}, 0
   for _, link in ipairs(links) do
-    if link[1] > last_end and not in_code_span(spans, link[1]) then
+    if link[1] > last_end and not docindex.escaped(text, link[1]) and not in_code_span(spans, link[1]) then
       kept[#kept + 1] = link
       last_end = link[2]
     end
@@ -372,7 +443,7 @@ function M.scan_markdown_image_text(deps, buf, row0, text, result, opts)
   opts = opts or {}
   local base_col = math.max(0, tonumber(opts.base_col) or 0)
   local virtual = opts.virtual == true
-  for _, link in ipairs(find_image_links(text, M.buf_defs(buf))) do
+  for _, link in ipairs(find_image_links(text, M.buf_defs(buf), opts.protected, opts.continuation)) do
     local s, e, raw, meta = link[1], link[2], link[3], link[5]
     local path, failure
     if meta and meta.wiki then
@@ -400,6 +471,7 @@ function M.scan_markdown_image_text(deps, buf, row0, text, result, opts)
         extra = {
           byte_col = s - 1,
           byte_end_col = e,
+          continuation = link[6],
         }
       end
       if link[4] then extra.ref_label = link[4] end
@@ -448,7 +520,8 @@ function M.collect_markdown_images(deps, buf, start_row, end_row)
   local result = {}
   local name = vim.api.nvim_buf_get_name(buf)
   local ext = vim.fn.fnamemodify(name, ':e'):lower()
-  if vim.bo[buf].filetype ~= 'markdown' and ext ~= 'md' and ext ~= 'markdown' then return result end
+  local filetype = vim.bo[buf].filetype
+  if filetype ~= 'markdown' and filetype ~= 'markdown.mdx' and ext ~= 'md' and ext ~= 'markdown' then return result end
   if start_row >= end_row then return result end
 
   local ok, lines = pcall(vim.api.nvim_buf_get_lines, buf, start_row, end_row, false)
@@ -462,10 +535,14 @@ function M.collect_markdown_images(deps, buf, start_row, end_row)
     local table_images = table_state.table_row(buf, row0)
     if table_images then
       for _, image in ipairs(table_images) do result[#result + 1] = vim.deepcopy(image) end
-    elseif not table_rows[row0] and has_image_candidate(line)
-        and not docindex.in_fence(docindex.get(buf), row0) then
-      -- Fenced code is literal text; the document is indexed once per tick.
-      M.scan_markdown_image_text(deps, buf, row0, line, result, { base_col = 0 })
+    elseif not table_rows[row0] and has_image_candidate(line) then
+      local index = docindex.get(buf)
+      if not docindex.in_fence(index, row0) then
+        M.scan_markdown_image_text(deps, buf, row0, line, result, {
+          protected = index.protected[row0],
+          continuation = index.continuations[row0],
+        })
+      end
     end
   end
 

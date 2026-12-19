@@ -64,6 +64,22 @@ describe('find_image_links grammar', function()
     assert.same({ 1, 7 }, { links[1][1], links[1][2] })
   end)
 
+  it('preserves escaped destinations, escaped quotes and nested alt text', function()
+    local text = [=[![Alt [inside]](figure\(1\).png "quote \" here")]=]
+    assert.same({ 'figure(1).png' }, raws(scan.find_image_links(text)))
+  end)
+
+  it('rejects unescaped parentheses inside a parenthesized title', function()
+    local text = '![a](x.png (nested (title))) ![b](y.png "nested (title)")'
+    assert.same({ 'y.png' }, raws(scan.find_image_links(text)))
+  end)
+
+  it('skips escaped markers, comments, code and the outer link title', function()
+    local text = [=[\![a](a.png) <!-- ![b](b.png) <img src="b.png"> --> ]=]
+      .. '`unclosed ``![c](c.png)`` [label](notes.md "![d](d.png)") ![e](e.png)'
+    assert.same({ 'e.png' }, raws(scan.find_image_links(text)))
+  end)
+
   it('does not read a plain link as an image and skips code spans', function()
     local defs = { r = 'r.png' }
     assert.same({}, scan.find_image_links('[text][r] [r]', defs))
@@ -236,6 +252,23 @@ describe('collecting markdown images', function()
     assert.same({ 0, 4, 8 }, rows(image.collect_markdown_images(buf, 0, 9)))
   end)
 
+  it('excludes list fences, indented code and multi-line code spans', function()
+    open({
+      '- ```md', '  ![list example](pic.png)', '  ```', '', 'Exit list.', '',
+      '    ![indented example](missing.png)', '',
+      '`inline example', '![span example](pic.png)`', '',
+      '![live](pic.png)',
+    })
+    assert.same({ 11 }, rows(image.collect_markdown_images(buf, 0, 12)))
+  end)
+
+  it('ignores a fence in an HTML comment and continues collecting images after it', function()
+    open({ '<!--', '```md', '-->', '', '![live](pic.png)' })
+    local found = image.collect_markdown_images(buf, 0, 5)
+    assert.same({ 4 }, rows(found))
+    assert.equals(png, found[1].path)
+  end)
+
   it('treats an unclosed fence as code to the end', function()
     open({ '![a](pic.png)', '```', '![b](pic.png)' })
     assert.same({ 0 }, rows(image.collect_markdown_images(buf, 0, 3)))
@@ -304,6 +337,40 @@ describe('collecting markdown images', function()
       assert.is_false(image.line_has_image_link('![a][zz]', buf))
     end)
 
+    it('reads quoted, continuation and escaped-label definitions', function()
+      open({
+        '> ![quoted][hero]', '>', '> [hero]:', [=[>   pic.png "Title \"quoted\""]=], '',
+        [=[![escaped][a\]b]]=], '', [=[[a\]b]: pic.png]=],
+      })
+      local found = image.collect_markdown_images(buf, 0, 8)
+      assert.same({ 0, 5 }, rows(found))
+      for _, item in ipairs(found) do
+        assert.equals(png, item.path)
+        assert.is_nil(item.error)
+      end
+    end)
+
+    it('ignores definitions inside comments, pre blocks and multi-line code spans', function()
+      open({
+        '![a][comment] ![b][pre] ![c][code]', '',
+        '<!--', '[comment]: pic.png', '-->', '',
+        '<pre>', '[pre]: pic.png', '</pre>', '',
+        '`example', '[code]: pic.png', '`', '',
+        '[comment]: pic.png',
+      })
+      assert.equals(1, #image.collect_markdown_images(buf, 0, 1))
+      vim.api.nvim_buf_set_lines(buf, -2, -1, false, {})
+      assert.same({}, image.collect_markdown_images(buf, 0, 1))
+    end)
+
+    it('normalizes reference labels split over several source lines', function()
+      open({ '![Alt][hero', '    image]', '', '[hero image]: pic.png' })
+      local found = image.collect_markdown_images(buf, 0, 4)
+      assert.same({ 0 }, rows(found))
+      assert.equals(png, found[1].path)
+      assert.is_nil(found[1].error)
+    end)
+
     it('counts as an exported image next to a diagram block', function()
       local H = require('tests.spec.rendermark.image.helpers')
       open({ '```plantuml', 'a -> b', '```', '', '![x][r]', '', '[r]: pic.png' })
@@ -345,10 +412,10 @@ describe('rendering reference images', function()
     vim.fn.delete(dir, 'rf')
   end)
 
-  local function open(lines)
+  local function open(lines, ext, filetype)
     buf = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_buf_set_name(buf, dir .. '/doc.md')
-    vim.bo[buf].filetype = 'markdown'
+    vim.api.nvim_buf_set_name(buf, dir .. '/doc.' .. (ext or 'md'))
+    vim.bo[buf].filetype = filetype or 'markdown'
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.cmd('new')
     win = vim.api.nvim_get_current_win()
@@ -381,6 +448,26 @@ describe('rendering reference images', function()
     assert.equals(dir .. '/pic.png', store[ids[1]].path)
     assert.equals(1, store[ids[1]].opts.row)
     assert.equals('![a][pic]', vim.api.nvim_buf_get_lines(buf, 1, 2, false)[1])
+  end)
+
+  it('places and conceals a multi-line reference while retaining surrounding text', function()
+    open({ 'before ![alt][hero', '    image] After', '', '[hero image]: pic.png' })
+    local ids = vim.tbl_keys(store)
+    assert.equals(1, #ids)
+    assert.equals(dir .. '/pic.png', store[ids[1]].path)
+    local found = false
+    for _, m in ipairs(marks()) do
+      if m.d.conceal and m.d.end_row == 1 and m.d.end_col == #'    image]' then found = true end
+    end
+    assert.is_true(found)
+  end)
+
+  it('reserves space and draws the same image in markdown.mdx', function()
+    open({ 'before', '![alt](pic.png)', 'after' }, 'mdx', 'markdown.mdx')
+    local ids = vim.tbl_keys(store)
+    assert.equals(1, #ids)
+    assert.equals(dir .. '/pic.png', store[ids[1]].path)
+    assert.is_true(vim.iter(marks()):any(function(m) return m.row == 1 and m.d.virt_lines ~= nil end))
   end)
 
   it('draws nothing for an image inside a fenced block', function()

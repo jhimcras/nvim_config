@@ -375,17 +375,19 @@ function Module.new(M, state)
       if layout.scroll_offset ~= nil and layout.clip_height_px <= 0 then goto continue_layout end
       local image = layout.image
       local payload_buf = image.payload_buf or info.buf
-      -- Conceal the link text (text-layout lines conceal the whole row).
-      if text_layout then
-        -- handled by the whole-line conceal below
-      elseif not image.virtual and image.byte_col then
-        image_conceals[payload_buf] = image_conceals[payload_buf] or {}
-        image_conceals[payload_buf][#image_conceals[payload_buf] + 1] = {
-          row = image.row,
-          col = image.byte_col,
-          end_col = image.byte_end_col,
-        }
-      elseif image.diagram then
+      -- Conceal the link text (text-layout lines conceal the first row).
+      if not image.virtual and image.byte_col then
+        local continuation = image.continuation
+        if not text_layout or continuation then
+          image_conceals[payload_buf] = image_conceals[payload_buf] or {}
+          image_conceals[payload_buf][#image_conceals[payload_buf] + 1] = {
+            row = text_layout and image.row + 1 or image.row,
+            col = text_layout and 0 or image.byte_col,
+            end_row = continuation and continuation.end_row,
+            end_col = continuation and continuation.end_col or image.byte_end_col,
+          }
+        end
+      elseif image.diagram and not text_layout then
         -- Conceal fence + body so the raw code never shows under the image.
         image_conceals[payload_buf] = image_conceals[payload_buf] or {}
         local last = math.max(image.row, tonumber(image.diagram_end_row) or image.row)
@@ -659,6 +661,7 @@ function Module.new(M, state)
           })
         else
           pcall(decorations.set, buf, state.image_ns, c.row, c.col, {
+            end_row = c.end_row,
             end_col = c.end_col,
             conceal = '',
             priority = 250,
