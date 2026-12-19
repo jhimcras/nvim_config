@@ -220,10 +220,10 @@ local function text_width(win, info)
 end
 
 -- Everything besides the cursor row that a render depends on.
-local function view_key(win, buf, info, images_active)
+local function view_key(win, buf, info, images_active, tick)
     local m = deco.metrics()
     return table.concat({
-        buf, vim.api.nvim_buf_get_changedtick(buf), info.width, info.height,
+        buf, tick or vim.api.nvim_buf_get_changedtick(buf), info.width, info.height,
         info.textoff, info.topline, info.leftcol, tostring(vim.w[win].read_mode_active),
         tostring(images_active), m.heading, m.checkbox,
     }, ':')
@@ -269,6 +269,7 @@ local function remember(win, buf, key, segs, cursor_row)
     end
     rendered[win] = {
         buf = buf, key = key, foreign = foreign_sig(buf, segs),
+        tick = vim.api.nvim_buf_get_changedtick(buf),
         cursor = cursor_row, covered = covered,
     }
     owner[buf] = win
@@ -283,7 +284,7 @@ local function clear_render(buf)
     owner[buf] = nil
 end
 
-function M.refresh(win)
+function M.refresh(win, after_edit)
     if not win or win == 0 then
         win = vim.api.nvim_get_current_win()
     end
@@ -318,6 +319,24 @@ function M.refresh(win)
         return
     end
     if is_markdown_buffer(buf) then deco.visible_fences(buf, true) end
+
+    local last = rendered[win]
+    if after_edit and last and owner[buf] == win and not vim.w[win].read_mode_active then
+        local tick = vim.api.nvim_buf_get_changedtick(buf)
+        local cursor_row = vim.api.nvim_win_get_cursor(win)[1]
+        local images_active = require('nvim_config.rendermark.image').is_active()
+        if last.tick ~= tick and last.cursor == cursor_row
+            and last.key == view_key(win, buf, info, images_active, last.tick) then
+            local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
+            if last.foreign == foreign_sig(buf, segs) and html.reuse_prose(buf, cursor_row - 1, last.tick, segs) then
+                -- The current source row is already raw. The other rows are unchanged.
+                last.tick = tick
+                last.key = view_key(win, buf, info, images_active, tick)
+                typing[win] = nil
+                return
+            end
+        end
+    end
 
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
     table_rows[buf] = {}
@@ -380,7 +399,7 @@ local function refresh_cursor(win)
         if typing[win] and cursor_row == last.cursor then
             return
         end
-        return M.refresh(win)
+        return M.refresh(win, true)
     end
     local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
     if foreign_sig(buf, segs) ~= last.foreign then
@@ -435,16 +454,17 @@ local function refresh_cursor(win)
     end
 end
 
-local pending = {} -- win -> 'full' | 'cursor'
-local function schedule_refresh(win, cursor_only)
+local pending = {} -- win -> 'full' | 'edit' | 'cursor'
+local function schedule_refresh(win, cursor_only, after_edit)
     if not win or win == 0 then
         win = vim.api.nvim_get_current_win()
     end
+    local mode = cursor_only and 'cursor' or (after_edit and 'edit' or 'full')
     if pending[win] then
-        if not cursor_only then pending[win] = 'full' end
+        if pending[win] == 'cursor' or mode == 'full' then pending[win] = mode end
         return
     end
-    pending[win] = cursor_only and 'cursor' or 'full'
+    pending[win] = mode
     -- Double-deferred to run after foreign decorators' own scheduled callbacks.
     vim.schedule(function()
         vim.schedule(function()
@@ -453,7 +473,7 @@ local function schedule_refresh(win, cursor_only)
             if mode == 'cursor' then
                 refresh_cursor(win)
             else
-                M.refresh(win)
+                M.refresh(win, mode == 'edit')
             end
         end)
     end)
@@ -466,7 +486,7 @@ local function schedule_typing_refresh(win)
     vim.defer_fn(function()
         if typing[win] == gen then
             typing[win] = nil
-            schedule_refresh(win)
+            schedule_refresh(win, false, true)
         end
     end, TYPING_DEBOUNCE_MS)
 end
@@ -799,7 +819,8 @@ function M.setup(opts)
                 and rendered[win].cursor == vim.api.nvim_win_get_cursor(win)[1] then
                 schedule_typing_refresh(win)
             else
-                schedule_refresh(win)
+                local edited = a.event == 'TextChanged' or a.event == 'TextChangedI' or a.event == 'InsertLeave'
+                schedule_refresh(win, false, edited)
             end
         end,
     })

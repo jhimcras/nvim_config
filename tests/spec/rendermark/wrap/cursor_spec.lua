@@ -142,6 +142,32 @@ describe('wrap cursor refresh', function()
         assert_matches_full()
     end)
 
+    it('keeps other Markdown rows painted while editing the raw cursor paragraph', function()
+        for _, buf in ipairs({ a_buf, b_buf }) do
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'Before', '', 'First<br>Second', 'tail' })
+        end
+        move(1)
+        wrap.refresh(a_win)
+
+        local writes = count_marks(function()
+            vim.api.nvim_buf_set_text(a_buf, 0, 0, 0, 0, { 'Q' })
+            vim.api.nvim_exec_autocmds('TextChanged', {})
+            drain()
+        end)
+        assert.equals(0, writes)
+        vim.api.nvim_buf_set_text(b_buf, 0, 0, 0, 0, { 'Q' })
+        assert_matches_full()
+
+        writes = count_marks(function()
+            vim.api.nvim_buf_set_text(a_buf, 0, 0, 0, 0, { '<mark>Hi</mark> ' })
+            vim.api.nvim_exec_autocmds('TextChanged', {})
+            drain()
+        end)
+        assert.is_true(writes > 0)
+        vim.api.nvim_buf_set_text(b_buf, 0, 0, 0, 0, { '<mark>Hi</mark> ' })
+        assert_matches_full()
+    end)
+
     it('picks up a foreign extmark placed on another row', function()
         move(3)
         local foreign = vim.api.nvim_create_namespace('test_cursor_foreign')

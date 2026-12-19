@@ -252,6 +252,30 @@ local function summary_text(block)
     return vim.trim(line)
 end
 
+-- Keep the HTML layout when the sole edit is to an isolated plain paragraph.
+-- Neither its source coordinates nor the Markdown block boundaries can move.
+function M.reuse_prose(buf, row, tick, segments)
+    local cache = buffers[buf]
+    if not cache or cache.tick ~= tick or not cache.painted or cache.cursor_row ~= row
+        or not vim.deep_equal(cache.segments, segments) or next(cache.rows) == nil or cache.rows[row]
+        or cache.skip[row] or cache.tables[row] or cache.hidden[row] then return false end
+    local lines = cache.lines
+    local previous, old, following = lines[row], lines[row + 1], lines[row + 2]
+    if not old or not old:match('^%a[%w ]*$')
+        or previous and previous ~= '' or following and following ~= '' then return false end
+    for _, block in ipairs(cache.blocks) do
+        if row >= block.first and row <= block.last then return false end
+    end
+    local updated = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    if #updated ~= #lines or not updated[row + 1]:match('^%a[%w ]*$') then return false end
+    for i, line in ipairs(updated) do
+        if i ~= row + 1 and line ~= lines[i] then return false end
+    end
+    cache.lines = updated
+    cache.tick = vim.api.nvim_buf_get_changedtick(buf)
+    return true
+end
+
 function M.refresh(buf, cursor_row, segments)
     if buf == 0 then buf = vim.api.nvim_get_current_buf() end
     local cache = buffers[buf]
@@ -398,9 +422,15 @@ end
 function M.skip_hidden(win, previous)
     local buf = vim.api.nvim_win_get_buf(win)
     local cache = buffers[buf]
-    if not cache then return false end
+    if not cache or next(cache.hidden) == nil then return false end
     local row = vim.api.nvim_win_get_cursor(win)[1] - 1
     if cache.tick ~= vim.api.nvim_buf_get_changedtick(buf) then
+        -- Extmarks track shifted rows even while the document cache is stale.
+        local concealed = false
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, { row, 0 }, { row, 0 }, { details = true })) do
+            if mark[4].conceal_lines ~= nil then concealed = true; break end
+        end
+        if not concealed then return false end
         M.refresh(buf, row)
         cache = buffers[buf]
     end

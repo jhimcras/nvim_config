@@ -528,14 +528,18 @@ function M.collect_markdown_images(deps, buf, start_row, end_row)
   if not ok then return result end
 
   local table_state = require('nvim_config.rendermark.table_state')
-  -- Table rows the wrap has not drawn (off screen) carry no image at all.
-  local table_rows = table_state.table_source_rows(buf, start_row, end_row)
+  -- Only parse table bounds when there is an image candidate to suppress.
+  local table_rows
+  local function in_table(row)
+    table_rows = table_rows or table_state.table_source_rows(buf, start_row, end_row)
+    return table_rows[row]
+  end
   for i, line in ipairs(lines) do
     local row0 = start_row + i - 1
     local table_images = table_state.table_row(buf, row0)
     if table_images then
       for _, image in ipairs(table_images) do result[#result + 1] = vim.deepcopy(image) end
-    elseif not table_rows[row0] and has_image_candidate(line) then
+    elseif has_image_candidate(line) and not in_table(row0) then
       local index = docindex.get(buf)
       if not docindex.in_fence(index, row0) then
         M.scan_markdown_image_text(deps, buf, row0, line, result, {
@@ -557,10 +561,10 @@ function M.collect_markdown_images(deps, buf, start_row, end_row)
       -- Visual wrap renders the source already scanned above. Its code spans
       -- may have lost their backticks, so they cannot be parsed as Markdown again.
       if details.ns_id == wrap_ns then goto continue_mark end
-      if table_state.table_row(buf, row0) or table_rows[row0] then goto continue_mark end
+      if table_state.table_row(buf, row0) then goto continue_mark end
       if row0 and not owned[details.ns_id] and details.ns_id ~= deps.image_ns() and details.virt_text ~= nil then
         local text = M.virt_text_to_plain(details.virt_text)
-        if M.line_has_image_link(text) then
+        if M.line_has_image_link(text) and not in_table(row0) then
           M.scan_markdown_image_text(deps, buf, row0, text, result, {
             base_col = col0,
             virtual = true,
@@ -573,7 +577,7 @@ function M.collect_markdown_images(deps, buf, start_row, end_row)
       if row0 and not owned[details.ns_id] and details.ns_id ~= deps.image_ns() and details.virt_lines ~= nil then
         local lines = M.virt_lines_to_plain(details.virt_lines)
         for idx, text in ipairs(lines) do
-          if text ~= '' then
+          if has_image_candidate(text) and not in_table(row0) then
             M.scan_markdown_image_text(deps, buf, row0 + idx - 1, text, result, {
               base_col = 0,
               virtual = true,
