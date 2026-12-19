@@ -9,6 +9,22 @@ def values(text):
 
 
 class JsonPretty(TmuxCase):
+    def test_nul_byte_keeps_buffer_and_warns_for_both_commands(self):
+        (self.project / "sample.json").write_bytes(b'{"a":"x\x00y"}\n')
+        self.command("edit sample.json")
+        self.wait_lua("return vim.bo.filetype", "json")
+        for modified in (False, True):
+            self.lua(f"vim.bo.modified = {str(modified).lower()} return true")
+            for command in ("JsonPretty", "JsonOneline"):
+                with self.subTest(command=command, modified=modified):
+                    self.command("messages clear")
+                    self.command(command)
+                    self.assertEqual(['{"a":"x\x00y"}'],
+                                     self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+                    self.assertEqual(modified, self.lua("return vim.bo.modified"))
+                    self.assertIn("NUL byte in JSON: buffer left unchanged",
+                                  self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
     def pretty(self, content):
         self.file("sample.json", content + "\n")
         self.command("edit sample.json")

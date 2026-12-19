@@ -206,6 +206,10 @@ end
 local function run_jq(args, line1, line2)
     local lines = vim.api.nvim_buf_get_lines(0, line1 - 1, line2, false)
     local input = table.concat(lines, '\n')
+    if input:find('\0', 1, true) then
+        vim.notify('NUL byte in JSON: buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
     if not valid_utf8(input) then
         vim.notify('Invalid UTF-8 in JSON: buffer left unchanged', vim.log.levels.WARN)
         return
