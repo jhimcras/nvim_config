@@ -719,6 +719,7 @@ function Module.new(M, state)
 
     local enabled = vim.g.neopp_images_enabled
     if enabled == false then
+      M.diagram_reset_previews()
       M.clear_image_extmarks()
       state.reservation_sig = ''
       clear_all_images()

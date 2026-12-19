@@ -42,43 +42,46 @@ function Module.new(M, state)
         end
       end
     end
-    -- `exported`: end_row -> whether a link image follows the block (this tick only).
+    -- `exported`: end_row -> parsed links after the block (this tick only).
     item_cache[buf] = { tick = tick, items = items, exported = {} }
     return items
   end
 
-  -- Whether the paragraph after the block ending at `item.end_row` (zero or one
-  -- blank line in between) holds a local image link, i.e. the block was exported
-  -- next to its source. The paragraph ends at a blank line or a code fence, and
-  -- only those rows are read. The verdict is kept with the items of this
-  -- changedtick, so an edit (of the link, the gap or the block) re-decides it on
-  -- the next query.
+  local function drawable_size(path)
+    local size = M.read_image_size(path)
+    if size and size.width > 0 and size.height > 0 then return size end
+  end
+
+  -- The paragraph after the block can substitute for the rendered diagram
+  -- when one of its image links resolves to a supported local file.
   function api.diagram_exported_below(buf, item)
     M.diagram_items(buf)
     local cached = item_cache[buf]
     if not cached then return false end
-    local verdict = cached.exported[item.end_row]
-    if verdict ~= nil then return verdict end
-    verdict = false
-    local first = item.end_row + 1
-    local ok, lines = pcall(vim.api.nvim_buf_get_lines, buf, first, first + 1 + EXPORT_PARAGRAPH_LINES, false)
-    if ok then
+    local links = cached.exported[item.end_row]
+    if not links then
+      links = {}
+      local first = item.end_row + 1
+      local ok, lines = pcall(vim.api.nvim_buf_get_lines, buf, first, first + 1 + EXPORT_PARAGRAPH_LINES, false)
+      if not ok then return false end
       local i = 1
       if lines[i] and lines[i]:match('^%s*$') then i = i + 1 end
       while lines[i] and not lines[i]:match('^%s*$')
           and not lines[i]:match('^%s*```') and not lines[i]:match('^%s*~~~') do
         if scan.has_image_candidate(lines[i]) then
-          for _, link in ipairs(scan.find_image_links(lines[i], scan.buf_defs(buf))) do
-            -- Remote links are never drawn, so they cannot stand in for the block.
-            if scan.resolve_image_path(buf, link[3]) then verdict = true; break end
-          end
+          vim.list_extend(links, scan.find_image_links(lines[i], scan.buf_defs(buf)))
         end
-        if verdict then break end
         i = i + 1
       end
+      cached.exported[item.end_row] = links
     end
-    cached.exported[item.end_row] = verdict
-    return verdict
+    -- A referenced file can disappear or arrive without a buffer edit.
+    for _, link in ipairs(links) do
+      local resolve = link[5] and link[5].wiki and scan.resolve_wiki_image or scan.resolve_image_path
+      local path = resolve(buf, link[3])
+      if path and drawable_size(path) then return true end
+    end
+    return false
   end
 
   -- Height in rows of the diagram block containing `row` (nil outside blocks).
@@ -292,12 +295,25 @@ function Module.new(M, state)
     stamp_source(st.float)
   end
 
+  local function cancel_live(st)
+    st.active_pending = nil
+    if st.active_timer then st.active_timer:stop() end
+  end
+
+  function api.diagram_reset_previews()
+    for _, st in pairs(diagram_states) do
+      cancel_live(st)
+      diagram_close_float(st)
+    end
+  end
+
   -- Timers, preview and caches of `buf` (the provider's own state is untouched).
   function api.diagram_cleanup_buf(buf)
     item_cache[buf] = nil
     local st = diagram_states[buf]
     if not st then return end
-    if st.active_timer then pcall(function() st.active_timer:stop(); st.active_timer:close() end) end
+    cancel_live(st)
+    if st.active_timer then st.active_timer:close() end
     diagram_close_float(st)
     diagram_states[buf] = nil
   end
@@ -380,17 +396,25 @@ function Module.new(M, state)
     local source = state.diagram_source
     if not source or type(source.request_live) ~= 'function' then return end
     local st = diagram_state_for(buf)
-    local sig = tostring(vim.api.nvim_buf_get_changedtick(buf)) .. ':' .. tostring(item.start_row)
-    if st.live_sig == sig then return end
-    st.active_pending = sig
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local sig = tostring(tick) .. ':' .. tostring(item.start_row)
+    if st.live_sig == sig then return false end
+    local pending = {}
+    st.active_pending = pending
     if not st.active_timer then st.active_timer = vim.uv.new_timer() end
     st.active_timer:stop()
     st.active_timer:start(400, 0, vim.schedule_wrap(function()
-      if not vim.api.nvim_buf_is_valid(buf) or st.active_pending ~= sig then return end
-      if st.live_sig == sig then return end
+      if st.active_pending ~= pending then return end
+      st.active_pending = nil
+      if state.diagram_source ~= source or not vim.api.nvim_buf_is_valid(buf)
+          or not M.is_active() or not M.preview_active() or st.dismissed_id
+          or vim.api.nvim_buf_get_changedtick(buf) ~= tick then return end
+      local active = diagram_active_block(buf, M.diagram_items(buf))
+      if not active or active.start_row ~= item.start_row or active.end_row ~= item.end_row then return end
       local ok, accepted = pcall(source.request_live, buf, item.start_row)
       if ok and accepted ~= false then st.live_sig = sig end
     end))
+    return true
   end
 
   -- Draw provider diagram blocks: inactive ones into `result` (or `errors`),
@@ -398,13 +422,19 @@ function Module.new(M, state)
   function api.collect_diagram_images(buf, result, errors)
     local st_existing = diagram_states[buf]
     if not is_markdown(buf) then
-      if st_existing then diagram_close_float(st_existing) end
+      if st_existing then
+        cancel_live(st_existing)
+        diagram_close_float(st_existing)
+      end
       return
     end
 
     local items = M.diagram_items(buf)
     if #items == 0 then
-      if st_existing then diagram_close_float(st_existing) end
+      if st_existing then
+        cancel_live(st_existing)
+        diagram_close_float(st_existing)
+      end
       return
     end
 
@@ -434,36 +464,41 @@ function Module.new(M, state)
     if st.dismissed_id and st.dismissed_id ~= active_id then
       st.dismissed_id = nil
     end
-    local active_floated = false
+    local active_floated, requested_live, invalid_preview = false, false, false
 
     for _, item in ipairs(items) do
       local is_active = active_block ~= nil and item.start_row == active_block.start_row
       -- A stale image stays up while its replacement is pending.
-      local drawable = type(item.path) == 'string' and item.path ~= ''
-        and (item.status == 'ready' or (item.status == 'pending' and item.stale == true))
+      local path = type(item.path) == 'string' and item.path ~= '' and item.path or nil
+      local drawable = path and (item.status == 'ready' or (item.status == 'pending' and item.stale == true))
+      local size = (drawable or (is_active and path)) and drawable_size(path)
+      if item.status == 'ready' and path and not size and errors and vim.fn.filereadable(path) ~= 1 then
+        errors[#errors + 1] = { buf = buf, row = item.end_row, msg = 'image not found: ' .. path }
+      end
 
       if is_active then
         -- Keep the source raw and preview it (live render requested, debounced).
         if M.preview_active() and not st.dismissed_id then
           -- Any last good image, even one whose newer render failed: an edit that
           -- briefly breaks the syntax must not blink the preview off.
-          if type(item.path) == 'string' and item.path ~= '' then
+          if size then
             if state.preview_cfg.mode == 'split' then
               diagram_open_split(buf, active_win, item, item.path)
             else
               diagram_open_float(buf, active_win, item, item.path)
             end
             active_floated = true
+          elseif path then
+            invalid_preview = true
           end
           if item.status == 'none' or (item.status == 'ready' and item.stale == true) then
-            diagram_debounce_live(buf, item)
+            requested_live = diagram_debounce_live(buf, item)
           end
         end
-      elseif drawable then
+      elseif drawable and size then
         -- An exported image next to the block already shows the diagram: keep the source.
         local hidden = state.hide_when_exported and M.diagram_exported_below(buf, item)
-        local size = not hidden and M.read_image_size(item.path)
-        if size and size.width and size.height then
+        if not hidden then
           local first = (vim.api.nvim_buf_get_lines(buf, item.start_row, item.start_row + 1, false) or {})[1] or ''
           result[#result + 1] = {
             row = item.start_row,
@@ -484,11 +519,13 @@ function Module.new(M, state)
       end
     end
 
+    if not requested_live then cancel_live(st) end
+
     -- No active block: close the preview (a persistent split keeps its last diagram).
     if not active_floated then
       local st = diagram_states[buf]
       if st then
-        local keep_persistent_split = state.preview_cfg.mode == 'split'
+        local keep_persistent_split = not invalid_preview and state.preview_cfg.mode == 'split'
           and state.preview_cfg.split.lifecycle == 'persistent'
           and M.preview_active()
           and st.float and st.float.kind == 'split'

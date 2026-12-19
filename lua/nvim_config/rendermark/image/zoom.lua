@@ -105,6 +105,13 @@ function Module.new(M, state)
       local dist = col < first and first - col or (col > last and col - last or 0)
       if not best_dist or dist < best_dist then best, best_dist = image, dist end
     end
+    if best_dist ~= 0 then
+      for _, link in ipairs(scan.find_image_links(line, scan.buf_defs(buf))) do
+        if col >= link[1] - 1 and col < link[2] then
+          return nil, 'no local image under the cursor (remote, or a wiki name still being searched)'
+        end
+      end
+    end
     if best.error then return nil, describe(best.error, best.raw_path or best.path or '') end
     return { path = best.path, width = best.source_width, height = best.source_height }
   end
@@ -125,7 +132,16 @@ function Module.new(M, state)
   -- Fit the image to the zoom window and (re)send it when the placement changed.
   local function fit(z)
     if not (vim.api.nvim_win_is_valid(z.win) and vim.api.nvim_get_current_tabpage() == z.tab) then return end
-    if not backend.img_available() then return end
+    if not backend.is_active() then
+      hide(z)
+      if z.stub_drawn then
+        vim.bo[z.buf].modifiable = true
+        vim.api.nvim_buf_set_lines(z.buf, 0, -1, false, { '' })
+        vim.bo[z.buf].modifiable = false
+        z.stub_drawn = false
+      end
+      return
+    end
     local info = vim.fn.getwininfo(z.win)[1]
     if not info then return end
     local cell_w = tonumber(vim.g.neopp_cell_width_px) or 10
@@ -168,6 +184,7 @@ function Module.new(M, state)
         disp_w = disp_w, disp_h = disp_h,
       }
       M.draw_stub_preview_box(z.buf, place, z.path, rect)
+      z.stub_drawn = true
     end
 
     local ok, err = pcall(backend.provider().set, z.id, z.path, opts)

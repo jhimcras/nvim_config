@@ -134,6 +134,17 @@ describe('rendermark image zoom', function()
       assert.equals(dir .. '/c.png', target_at(#LINE - 1).path)              -- after the last
     end)
 
+    it('does not open a neighboring local image when the cursor is on a remote image', function()
+      local line = '![remote][r] ![local](a.png)'
+      set_doc({ line, '', '[r]: https://example.test/remote.png' })
+      cursor(1, 0)
+      assert.is_nil(img.zoom_open(win))
+      assert.same({}, img.zoom_list())
+      cursor(1, col_of(line, '![local]'))
+      assert.is_number(img.zoom_open(win))
+      assert.equals(dir .. '/a.png', img.zoom_list()[1].path)
+    end)
+
     it('reports the image size read from the file', function()
       local target = target_at(col_of(LINE, '![a]'))
       assert.same({ 200, 100 }, { target.width, target.height })
@@ -577,6 +588,23 @@ describe('rendermark image zoom', function()
   end)
 
   describe('stub backend', function()
+    it('hides the placement and text box when images are disabled', function()
+      img._stub_active = true
+      set_doc({ '![a](a.png)' }, 'doc.md')
+      cursor(1, 0)
+      local zbuf = img.zoom_open(win)
+      local id = 'rendermark:zoom:' .. zbuf
+      assert.is_not_nil(store[id])
+      vim.g.neopp_images_enabled = false
+      vim.api.nvim_exec_autocmds('User', { pattern = 'NeoppMetrics' })
+      assert.is_nil(store[id])
+      assert.same({ '' }, vim.api.nvim_buf_get_lines(zbuf, 0, -1, false))
+      vim.g.neopp_images_enabled = true
+      vim.api.nvim_exec_autocmds('User', { pattern = 'NeoppMetrics' })
+      assert.is_not_nil(store[id])
+      img._stub_active = nil
+    end)
+
     it('draws a text box into the scratch buffer and still sets the image', function()
       img._stub_active = true
       set_doc({ '![a](a.png)' }, 'doc.md')

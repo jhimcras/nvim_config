@@ -36,13 +36,15 @@ local START, END = 1, 5
 
 describe('rendermark diagram items', function()
   local img, src, buf, win, png, store, sets
-  local old_img, old_backend
+  local old_img, old_backend, old_enabled
   local restore_timer
 
   -- Fresh module, fake neopp.img that counts `set`, and one window on `buf`.
   before_each(function()
     old_img = package.loaded['neopp.img']
     old_backend = rawget(_G, '__rendermark_image_backend')
+    old_enabled = vim.g.neopp_images_enabled
+    vim.g.neopp_images_enabled = nil
     rawset(_G, '__rendermark_image_backend', nil)
     store, sets = {}, 0
     package.loaded['neopp.img'] = {
@@ -75,6 +77,7 @@ describe('rendermark diagram items', function()
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
     package.loaded['neopp.img'] = old_img
     rawset(_G, '__rendermark_image_backend', old_backend)
+    vim.g.neopp_images_enabled = old_enabled
   end)
 
   local function collect()
@@ -142,6 +145,13 @@ describe('rendermark diagram items', function()
       assert.equals(0, #result)
       assert.equals(0, #errors)
     end)
+
+    it('warns when a ready render has disappeared, keeping its source', function()
+      assert.equals(0, vim.fn.delete(png))
+      img.send_images()
+      assert.is_nil(buf_image())
+      assert.same({ ' [diagram: image not found: ' .. png .. ']' }, error_lines())
+    end)
   end)
 
   describe('other statuses', function()
@@ -187,6 +197,31 @@ describe('rendermark diagram items', function()
       assert.equals(png, previews[1].meta.path)
       assert.equals(START, previews[1].meta.start_row)
       assert.equals(0, #src.live_calls) -- already rendered: no live request
+    end)
+
+    it('does not open a split for an unsupported preview image', function()
+      img.preview_config().mode = 'split'
+      src.path = tmpfile('<svg/>', '.svg')
+      img.refresh(buf)
+      enter_block()
+      img.send_images()
+      assert.same({}, preview_windows())
+      assert.is_nil(buf_image())
+    end)
+
+    it('closes the preview and restores the source width when images are disabled', function()
+      img.preview_config().mode = 'split'
+      img.preview_config().split.lifecycle = 'persistent'
+      local width = vim.api.nvim_win_get_width(win)
+      enter_block()
+      img.send_images()
+      img.send_images()
+      assert.equals(1, #preview_windows())
+      vim.g.neopp_images_enabled = false
+      img.send_images()
+      assert.same({}, preview_windows())
+      assert.same({}, store)
+      assert.equals(width, vim.api.nvim_win_get_width(win))
     end)
 
     for _, lifecycle in ipairs({ 'cursor', 'persistent' }) do
@@ -312,6 +347,8 @@ describe('rendermark diagram items', function()
       assert.is_function(latest)
       assert.not_equals(first, latest)
       assert.equals(0, #src.live_calls)
+      first()
+      assert.equals(0, #src.live_calls)
       pending = nil
       latest()
       assert.equals(1, #src.live_calls)
@@ -323,6 +360,24 @@ describe('rendermark diagram items', function()
       assert.is_nil(pending)
       assert.equals(1, #src.live_calls)
     end)
+
+    for _, cancel in ipairs({ 'move', 'hide', 'clear' }) do
+      it('cancels a queued live render on ' .. cancel, function()
+        src.status, src.path = 'none', nil
+        img.refresh(buf)
+        enter_block()
+        collect()
+        if cancel == 'move' then
+          vim.api.nvim_win_set_cursor(win, { 1, 0 })
+        elseif cancel == 'hide' then
+          img._preview_user = false
+        else
+          img.clear_diagram_source()
+        end
+        vim.wait(450, function() return #src.live_calls > 0 end)
+        assert.same({}, src.live_calls)
+      end)
+    end
 
     it('keeps a stale preview and survives a failing request_live', function()
       src.stale = true
@@ -517,6 +572,15 @@ describe('rendermark diagram items', function()
       assert.equals(0, #(collect()))
       below({ '', link })
       assert.equals(0, #(collect()))
+    end)
+
+    it('keeps the block image when an export is missing or unsupported', function()
+      below({ link })
+      assert.equals(0, #(collect()))
+      assert.equals(0, vim.fn.delete(png2))
+      assert.equals(png, collect()[1].path)
+      below({ '![unsupported](' .. tmpfile('<svg/>', '.svg') .. ')' })
+      assert.equals(png, collect()[1].path)
     end)
 
     it('keeps the block image for two or more blank lines', function()
