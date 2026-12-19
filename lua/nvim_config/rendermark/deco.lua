@@ -118,10 +118,12 @@ local function get_query()
     if deco_query == nil then
         local ok, q = pcall(vim.treesitter.query.parse, 'markdown', [[
             (atx_heading) @heading
+            (setext_heading (paragraph) @setext)
+            [(setext_h1_underline) (setext_h2_underline)] @underline
             (thematic_break) @rule
-            (setext_h2_underline) @rule
             (fenced_code_block) @code
             (indented_code_block) @verbatim
+            (html_block) @html
             (list_item) @item
         ]])
         deco_query = ok and q or false
@@ -237,6 +239,11 @@ local function render_heading(buf, node)
     local text_col = line:find('%S', e_col + 1)
     local stop = text_col and (text_col - 1) or #line
     mark(buf, row, s_col, { end_col = stop, conceal = '' })
+    local closing = line:find('[ \t]+#+[ \t]*$', e_col + 1)
+    if closing then
+        local start = math.max(stop, closing - 1)
+        if start < #line then mark(buf, row, start, { end_col = #line, conceal = '' }) end
+    end
     local cols = heading_cols()
     if cols > 0 then
         -- Inline virt_text, since a conceal replacement is one character only.
@@ -258,7 +265,7 @@ local function render_heading(buf, node)
     end
 end
 
--- Any '---' line, including under a setext heading.
+-- Standalone thematic break.
 local function render_rule(buf, node, rule_width)
     local row = node:range()
     -- An overlay covers the '---'; no conceal needed.
@@ -396,11 +403,13 @@ local function render_code(buf, node, first, last, cur)
     if c2 == 0 then
         r2 = r2 - 1
     end
-    local lang
+    local lang, closing
     for child in node:iter_children() do
         if child:type() == 'info_string' then
             lang = vim.treesitter.get_node_text(child, buf):match('^%S+')
-            break
+        elseif child:type() == 'fenced_code_block_delimiter' then
+            local row = child:range()
+            if row > r1 then closing = row end
         end
     end
     if lang and vim.tbl_contains(config.diagram.disable_deco_langs, lang:lower()) then
@@ -417,7 +426,8 @@ local function render_code(buf, node, first, last, cur)
             dw(line:sub(start + 1), indent_w + pad)
     end
     -- Read the whole block: width depends on off-screen rows too.
-    local body = vim.api.nvim_buf_get_lines(buf, r1 + 1, r2, false)
+    local body_end = closing or r2 + 1
+    local body = vim.api.nvim_buf_get_lines(buf, r1 + 1, body_end, false)
     local widths = {}
     for _, line in ipairs(body) do
         local _, lead, text_w = row_geom(line)
@@ -467,9 +477,9 @@ local function render_code(buf, node, first, last, cur)
         end
     end
     place_bar(r1, lang)
-    place_bar(r2, nil)
+    if closing then place_bar(closing, nil) end
 
-    for row = math.max(r1 + 1, first), math.min(r2 - 1, last - 1) do
+    for row = math.max(r1 + 1, first), math.min(body_end - 1, last - 1) do
         local line = body[row - r1]
         if line then
             paint_row(row, line)
@@ -518,6 +528,18 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
         local name = q.captures[id]
         if name == 'heading' then
             render_heading(buf, node)
+        elseif name == 'setext' then
+            local r1, c1, r2, c2 = node:range()
+            for row = math.max(r1, first), math.min(c2 == 0 and r2 - 1 or r2, last - 1) do
+                local line = line_at(buf, row)
+                mark(buf, row, row == r1 and c1 or 0, {
+                    end_col = row == r2 and c2 or #line,
+                    hl_group = 'RendermarkHeading',
+                })
+            end
+        elseif name == 'underline' then
+            local row = node:range()
+            if row ~= cur then mark(buf, row, 0, { end_row = row + 1, conceal_lines = '' }) end
         elseif name == 'rule' then
             render_rule(buf, node, rule_width)
         elseif name == 'item' then
@@ -527,11 +549,13 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
             for row = r1, r2 do
                 verbatim[row] = true
             end
-        elseif name == 'verbatim' then
+        elseif name == 'verbatim' or name == 'html' then
             -- Literal rows: a leading '>' is not a quote.
-            local r1, _, r2, c2 = node:range()
-            for row = r1, (c2 == 0 and r2 - 1 or r2) do
-                verbatim[row] = true
+            local r1, c1, r2, c2 = node:range()
+            if name == 'verbatim' or (line_at(buf, r1) or ''):sub(c1 + 1):match('^%s*<!%-%-') then
+                for row = math.max(r1, first), math.min(c2 == 0 and r2 - 1 or r2, last - 1) do
+                    verbatim[row] = true
+                end
             end
         end
     end

@@ -39,6 +39,31 @@ describe('rendermark/checkbox.lua list edits', function()
             toggle({ '- first', '- [ ] second', '- third' }, 2, 2))
     end)
 
+    it('adds a checkbox before a one-letter link without changing the label', function()
+        assert.are.same({ '- [ ] [A](notes.md)', '- [ ] [x](notes.md)' },
+            toggle({ '- [A](notes.md)', '- [x](notes.md)' }))
+    end)
+
+    it('leaves list-shaped code untouched while toggling prose lists', function()
+        assert.are.same({ '```md', '- literal', '```', '', '- [ ] plain', '', 'prose', '', '    - indented' },
+            toggle({ '```md', '- literal', '```', '', '- plain', '', 'prose', '', '    - indented' }))
+    end)
+
+    it('toggles a nested quoted task through the normal-mode mapping', function()
+        vim.bo[buf].filetype = 'markdown'
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '> > - [ ] quoted' })
+        vim.fn.maparg('<C-Space>', 'n', false, true).callback()
+        assert.are.equal('> > - [x] quoted', vim.api.nvim_get_current_line())
+    end)
+
+    it('warns without editing or throwing in a nonmodifiable buffer', function()
+        vim.bo[buf].filetype = 'markdown'
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '- [ ] todo' })
+        vim.bo[buf].modifiable = false
+        assert.has_no.errors(vim.fn.maparg('<C-Space>', 'n', false, true).callback)
+        assert.are.equal('- [ ] todo', vim.api.nvim_get_current_line())
+    end)
+
     it('installs a normal-mode callback for Markdown but does not map plain text', function()
         vim.bo[buf].filetype = 'text'
         assert.are.equal('', vim.fn.maparg('<C-Space>', 'n'))

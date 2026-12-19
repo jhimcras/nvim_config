@@ -5,27 +5,46 @@ local ut = require('nvim_config.util.map')
 
 local M = {}
 
-local function toggled(line)
-    local indent, marker, rest = line:match('^(%s*)([%-%*%+]%s+)(.*)$')
-    if not indent then
-        indent, marker, rest = line:match('^(%s*)(%d+[%.%)]%s+)(.*)$')
+local function toggled(line, row, root)
+    local start = 1
+    local quote_end = line:match('^%s*>%s*()', start)
+    while quote_end do
+        start = quote_end
+        quote_end = line:match('^>%s*()', start)
     end
-    if not indent then return line end
+    local marker, text = line:match('^%s*()[-*+]%s+()', start)
+    if not marker then marker, text = line:match('^%s*()%d+[.)]%s+()', start) end
+    if not marker then return line end
 
-    local box, tail = rest:match('^%[(.)%](.*)$')
-    if box then
-        local new_box = box == ' ' and 'x' or ' '
-        return indent .. marker .. '[' .. new_box .. ']' .. tail
+    local node = root and root:named_descendant_for_range(row, marker - 1, row, marker)
+    while node do
+        local kind = node:type()
+        if kind == 'fenced_code_block' or kind == 'indented_code_block' then return line end
+        node = node:parent()
     end
-    return indent .. marker .. '[ ] ' .. rest
+
+    local prefix, rest = line:sub(1, text - 1), line:sub(text)
+    local box, tail = rest:match('^%[([ xX])%](.*)$')
+    if box and (tail == '' or tail:match('^%s')) then
+        local new_box = box == ' ' and 'x' or ' '
+        return prefix .. '[' .. new_box .. ']' .. tail
+    end
+    return prefix .. '[ ] ' .. rest
 end
 
 -- Rows [first, last] (0-based) are replaced in one call; only changed lines are written back.
 local function toggle_rows(buf, first, last)
+    if not vim.bo[buf].modifiable then
+        vim.api.nvim_echo({ { 'Buffer is not modifiable', 'WarningMsg' } }, true, {})
+        return
+    end
+    local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
+    local tree = ok and parser and parser:parse()[1]
+    local root = tree and tree:root()
     local lines = vim.api.nvim_buf_get_lines(buf, first, last + 1, false)
     local out, changed = {}, false
     for i, line in ipairs(lines) do
-        out[i] = toggled(line)
+        out[i] = toggled(line, first + i - 1, root)
         changed = changed or out[i] ~= line
     end
     if changed then vim.api.nvim_buf_set_lines(buf, first, first + #lines, false, out) end

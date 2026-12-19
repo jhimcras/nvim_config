@@ -176,7 +176,10 @@ local function render_range(buf, first, last, width, cursor_row, images_active)
                     })
                     local indent_str = string.rep(' ', indent)
                     -- Repeat the block quote bar on continuation rows.
-                    local pre = deco.prefix_chunks(text, indent)
+                    local has_quote = text:match('^%s*>') and vim.iter(ex_conceals[lnum] or {}):any(function(run)
+                        return run.hl == 'RendermarkQuote'
+                    end)
+                    local pre = has_quote and deco.prefix_chunks(text, indent)
                     local vlines = {}
                     for k = 1, #r.lines do
                         local chunks = {}

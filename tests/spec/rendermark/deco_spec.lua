@@ -199,8 +199,8 @@ describe('deco rendering', function()
     end)
 
     it('draws a thematic break as a full-width rule', function()
-        render({ 'prose', '---', 'tail' })
-        local d = find(1, function(x) return x.virt_text_pos == 'overlay' end)
+        render({ 'prose', '', '---', 'tail' })
+        local d = find(2, function(x) return x.virt_text_pos == 'overlay' end)
         assert.is_truthy(d)
         assert.is_truthy(d.virt_text[1][1]:find('─'))
         assert.equals('RendermarkRule', d.virt_text[1][2])
@@ -279,6 +279,23 @@ describe('deco rendering', function()
         end
     end)
 
+    it('leaves literal quote markers inside an HTML comment alone', function()
+        local prose = string.rep('some text ', vim.api.nvim_win_get_width(0))
+        render({ '<!--', '> literal ' .. prose, '-->', '', '> real quote ' .. prose, 'tail' })
+        local is_quote = function(d) return d.hl_group == 'RendermarkQuote' end
+        assert.is_nil(find(1, is_quote))
+        assert.is_truthy(find(4, is_quote))
+
+        local function continuation_marks(row)
+            return vim.api.nvim_buf_get_extmarks(0, -1, { row, 0 }, { row, -1 },
+                { details = true, type = 'virt_lines' })
+        end
+        local literal = continuation_marks(1)
+        assert.is_true(#literal > 0)
+        assert.is_nil(vim.inspect(literal):find('RendermarkQuote', 1, true))
+        assert.is_truthy(vim.inspect(continuation_marks(4)):find('RendermarkQuote', 1, true))
+    end)
+
     it('draws a code block at min_width with bars and a right-aligned language', function()
         render({ '```lua', 'local x = 1', '```', 'tail' })
         local top = find(0, function(d) return d.virt_text_pos == 'overlay' end)
@@ -354,6 +371,12 @@ describe('deco rendering', function()
     it('fills a blank row inside a block so the rectangle has no hole', function()
         render({ '```lua', 'local x = 1', '', 'local y = 2', '```', 'tail' })
         assert.equals(50, code_row_width(2))
+    end)
+
+    it('paints the last content row of an unclosed fence without hiding it', function()
+        render({ 'Start', '', '```text', 'first', 'LAST_CONTENT' }, 1)
+        assert.is_nil(find(4, function(d) return d.virt_text_pos == 'overlay' or d.conceal ~= nil end))
+        assert.equals(50, code_row_width(4))
     end)
 
     it('draws every content row at exactly the block width', function()
@@ -459,13 +482,26 @@ describe('deco rendering', function()
         end
     end)
 
-    it('renders a setext underline as a rule too, not just a standalone ---', function()
-        -- A setext underline must draw a rule too.
-        render({ 'prose', '---', 'tail', '', '---', '', 'end' })
-        for _, lnum in ipairs({ 1, 4 }) do
-            local d = find(lnum, function(x) return x.virt_text_pos == 'overlay' end)
-            assert.is_truthy(d)
-            assert.is_truthy(d.virt_text[1][1]:find('─'))
+    it('styles both Setext heading levels and hides their underline outside the cursor row', function()
+        local lines = { 'one', '===', '', 'two', '---', '', 'end' }
+        render(lines)
+        for _, lnum in ipairs({ 0, 3 }) do
+            assert.is_truthy(find(lnum, function(d) return d.hl_group == 'RendermarkHeading' end))
+            assert.is_truthy(find(lnum + 1, function(d) return d.conceal_lines ~= nil end))
+        end
+        assert.are.same(lines, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+        render(lines, 2)
+        assert.is_nil(find(1, function(d) return d.conceal_lines ~= nil end))
+    end)
+
+    it('conceals valid ATX closing markers and preserves literal hashes', function()
+        local heading = '## Heading'
+        render({ heading .. ' ##  ', heading .. '##', heading .. ' \\##', 'tail' })
+        local d = find(0, function(m, col) return col == #heading and m.conceal == '' end)
+        assert.is_truthy(d)
+        assert.equals(#(heading .. ' ##  '), d.end_col)
+        for _, row in ipairs({ 1, 2 }) do
+            assert.is_nil(find(row, function(m, col) return col > 3 and m.conceal == '' end))
         end
     end)
 
