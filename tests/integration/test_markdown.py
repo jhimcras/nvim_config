@@ -12,6 +12,18 @@ class Markdown(TmuxCase):
         self.wait_lua('return vim.bo.filetype', 'markdown')
         self.assertEqual('', self.lua("return table.concat(vim.tbl_map(function(c) return c.name end, vim.lsp.get_clients()), ',')"))
 
+    def test_search_reveals_matches_inside_collapsed_details(self):
+        self.file('details.md', 'Before\n\n<details>\n<summary>More information</summary>\n'
+                                'uniqueword\n</details>\n\nAfter\n')
+        self.command('edit details.md')
+        self.wait_screen('▶ More information')
+        self.assertNotIn('uniqueword', self.screen())
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', '/uniqueword')
+        self.keys('Enter')
+        self.wait_lua("return vim.fn.line('.')", 5)
+        self.wait_screen('uniqueword')
+        self.assertFalse(self.lua("return require('nvim_config.rendermark.html').is_hidden(0, 4)"))
+
     def test_tall_image_scrolls_inside_a_bounded_viewport(self):
         image = self.project / 'tall.png'
         image.write_bytes(b'\x89PNG\r\n\x1a\n' + bytes(8)

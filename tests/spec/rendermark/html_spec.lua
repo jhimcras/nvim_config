@@ -100,6 +100,91 @@ describe('rendermark HTML', function()
         assert.equals(2, concealed)
     end)
 
+    it('uses exact, case-insensitive details tags and attribute names', function()
+        render({ '<DETAILS data-open="yes" title="a>b">', '<SUMMARY>Title</SUMMARY>',
+            '<details-widget>', 'body', '</details-widget>', '</DETAILS>', 'tail' }, 1)
+        assert.equals('▶ Title', vim.trim(has(0, function(d) return d.virt_text ~= nil end).virt_text[1][1]))
+        assert.is_true(html.is_hidden(0, 4))
+        assert.is_true(html.toggle())
+        assert.is_false(html.is_hidden(0, 4))
+
+        render({ '<details OPEN>', 'body', '</details>' }, 1)
+        assert.is_false(html.is_hidden(0, 1))
+    end)
+
+    it('honors edits to the open attribute', function()
+        render({ '<details>', 'body', '</details>' })
+        assert.is_true(html.is_hidden(0, 1))
+        vim.api.nvim_buf_set_text(0, 0, 8, 0, 8, { ' open' })
+        html.refresh(0, 2)
+        assert.is_false(html.is_hidden(0, 1))
+        vim.api.nvim_buf_set_text(0, 0, 8, 0, 13, { '' })
+        html.refresh(0, 2)
+        assert.is_true(html.is_hidden(0, 1))
+    end)
+
+    it('shows the text of a multiline summary and ignores summary syntax in fences', function()
+        render({ '<details>', '<summary>', '<u>First</u>', 'second', '</summary>',
+            '```html', '<summary>literal</summary>', '```', '</details>', 'tail' }, 1)
+        local title = has(0, function(d) return d.virt_text ~= nil end)
+        assert.equals('▶ First second', vim.trim(title.virt_text[1][1]))
+        assert.is_true(html.toggle())
+        assert.is_nil(has(6, function(d) return d.conceal == '' end))
+    end)
+
+    it('collapses and expands a details block contained in one source row', function()
+        render({ '<details><summary>Title</summary>body</details>', 'tail' }, 1)
+        local overlay = has(0, function(d) return d.virt_text_pos == 'overlay' end)
+        assert.equals('▶ Title', vim.trim(overlay.virt_text[1][1]))
+        assert.is_true(html.toggle())
+        assert.equals('▼ ', has(0, function(d) return d.virt_text_pos == 'inline' end).virt_text[1][1])
+        local hidden = {}
+        for _, mark in ipairs(marks(0)) do
+            if mark[4].conceal == '' then
+                hidden[#hidden + 1] = mark[3]
+            end
+        end
+        assert.same({ 0, 9, 23, 37 }, hidden)
+    end)
+
+    it('splits only br elements and preserves Markdown code and link display in the tail', function()
+        render({ 'start<br class="a>b">`A<br>B`<br id="x">[Label](notes.md)<br-widget>tail', 'end' })
+        local rows = has(0, function(d) return d.virt_lines ~= nil end).virt_lines
+        assert.equals(2, #rows)
+        assert.equals('A<br>B', rows[1][1][1])
+        local text = {}
+        for _, chunk in ipairs(rows[2]) do text[#text + 1] = chunk[1] end
+        assert.equals('Label<br-widget>tail', table.concat(text))
+        render({ 'start<!-- <br> -->tail', 'end' })
+        assert.is_nil(has(0, function(d) return d.virt_lines ~= nil end))
+        render({ '[Label](notes.md "alpha<br>beta")', 'end' })
+        assert.is_nil(has(0, function(d) return d.virt_lines ~= nil end))
+    end)
+
+    it('leaves escaped and literal HTML tags unstyled', function()
+        render({ [[\<mark>escaped\</mark> ` ``<u>literal</u>`` <mark title="a>b">Styled</mark>]], 'end' })
+        local concealed = {}
+        for _, mark in ipairs(marks(0)) do
+            if mark[4].conceal == '' then
+                concealed[#concealed + 1] = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
+                    :sub(mark[3] + 1, mark[4].end_col)
+            end
+        end
+        assert.same({ '<mark title="a>b">', '</mark>' }, concealed)
+        render({ [[\` A <u>Word</u> ` <span title="</u>">text</span>]], 'end' })
+        assert.is_truthy(has(0, function(d) return d.hl_group == 'RendermarkHtmlUnderline' end))
+        assert.equals(3, #marks(0))
+    end)
+
+    it('combines virtual-row styles and preserves nested and multiline ranges', function()
+        render({ '<s>Alpha <s>Beta</s> Gamma<br><u>both', 'next</u></s>', 'end' })
+        local outer = has(0, function(d) return d.hl_group == 'RendermarkHtmlStrike' and d.end_col > 25 end)
+        assert.is_truthy(outer)
+        local chunk = has(0, function(d) return d.virt_lines ~= nil end).virt_lines[1][1]
+        assert.same({ 'both', { 'RendermarkHtmlStrike', 'RendermarkHtmlUnderline' } }, chunk)
+        assert.is_truthy(has(1, function(d) return d.hl_group == 'RendermarkHtmlUnderline' end))
+    end)
+
     it('renders HTML inside table cells without folding or breaking the grid', function()
         local wrap = require('nvim_config.rendermark.wrap')
         wrap.setup({ left_pad = 0, right_pad = 0 })
