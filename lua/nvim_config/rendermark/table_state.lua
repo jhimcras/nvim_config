@@ -17,13 +17,13 @@ end
 local table_query -- lazy treesitter query: pipe tables
 local function get_table_query()
     if table_query == nil then
-        local ok, q = pcall(vim.treesitter.query.parse, 'markdown', '(pipe_table) @t')
+        local ok, q = pcall(vim.treesitter.query.parse, 'markdown', '[(pipe_table) (paragraph)] @t')
         table_query = ok and q or false
     end
     return table_query or nil
 end
 
--- Pipe tables touching [first, last) as { first_row, last_row } (0-based, inclusive).
+-- Pipe tables touching [first, last). Row bounds and prefix columns are 0-based.
 function M.find_tables(buf, root, first, last)
     local tables = {}
     local tq = table_enabled and get_table_query() or nil
@@ -31,19 +31,28 @@ function M.find_tables(buf, root, first, last)
         return tables
     end
     for _, node in tq:iter_captures(root, buf, first, last) do
-        local r1, _, r2, c2 = node:range()
+        local r1, c1, r2, c2 = node:range()
         if c2 == 0 then r2 = r2 - 1 end
-        -- Trim trailing pipe-less prose the grammar absorbs into the table.
-        local rows = vim.api.nvim_buf_get_lines(buf, r1, r2 + 1, false)
-        local tend = r1 + 1 -- header + delimiter
-        for k = 3, #rows do
-            if rows[k]:find('|', 1, true) then
-                tend = r1 + k - 1
-            else
-                break
+        if r2 >= first and r1 < last then
+            if node:type() == 'pipe_table' then
+                local starts = {}
+                for child in node:iter_children() do
+                    if child:type() ~= 'block_continuation' then
+                        local row, col = child:range()
+                        starts[row] = col
+                    end
+                end
+                tables[#tables + 1] = { r1, r2, starts }
+            elseif r2 > r1 then
+                -- The grammar can leave a one-column table without its closing
+                -- delimiter pipe as a paragraph.
+                local header, delim = unpack(vim.api.nvim_buf_get_lines(buf, r1, r1 + 2, false))
+                if header:sub(c1 + 1):match('^|%s*[^|%s][^|]*$')
+                    and delim:match('^%s*|%s*:?[%-]+:?%s*$') then
+                    tables[#tables + 1] = { r1, r2, {} }
+                end
             end
         end
-        tables[#tables + 1] = { r1, tend }
     end
     return tables
 end
@@ -86,9 +95,8 @@ function M.widen(buf, first, last)
     end
     repeat
         local grown = false
-        for _, node in tq:iter_captures(tree:root(), buf, first, last) do
-            local r1, _, r2, c2 = node:range()
-            if c2 == 0 then r2 = r2 - 1 end
+        for _, bounds in ipairs(M.find_tables(buf, tree:root(), first, last)) do
+            local r1, r2 = bounds[1], bounds[2]
             if r1 < first then first, grown = r1, true end
             if r2 + 1 > last then last, grown = r2 + 1, true end
         end

@@ -1,5 +1,6 @@
 local wrap = require('nvim_config.rendermark.wrap')
 local wrap_text = require('nvim_config.rendermark.wrap.text')
+local own_ns = vim.api.nvim_create_namespace('markdown_visual_wrap')
 
 describe('wrap.compute_indent', function()
     it('returns hanging indent for list/quote/paragraph lines', function()
@@ -854,6 +855,53 @@ describe('wrap behavior', function()
         assert.is_false(vim.g.markdown_visual_wrap_enabled)
         vim.cmd('MarkdownWrapToggle')
         assert.is_true(vim.g.markdown_visual_wrap_enabled)
+    end)
+
+    it('uses the header columns and keeps pipe-less rows and escaped ending pipes', function()
+        local lines = {
+            '| H1 | H2 |', '| --- | --- |', '| A | B | Extra |', 'SingleCell',
+            [[| X | Ends \|]], '', 'After',
+        }
+        wrap.setup({ left_pad = 0, right_pad = 0 })
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+        vim.bo.filetype = 'markdown'
+        vim.api.nvim_win_set_cursor(0, { #lines, 0 })
+        wrap.refresh(0)
+
+        local function overlay(row)
+            for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, own_ns, { row, 0 }, { row, -1 },
+                { details = true })) do
+                if mark[4].virt_text then
+                    return require('nvim_config.rendermark.image').virt_text_to_plain(mark[4].virt_text)
+                end
+            end
+        end
+        assert.matches('^│%s*A%s*│%s*B%s*│$', overlay(2))
+        assert.matches('^│%s*SingleCell%s*│%s*│$', overlay(3))
+        assert.matches('^│%s*X%s*│%s*Ends |%s*│$', overlay(4))
+        assert.same(lines, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+
+    it('draws a single-column table with either kind of closing delimiter', function()
+        wrap.setup({ left_pad = 0, right_pad = 0 })
+        vim.bo.filetype = 'markdown'
+        for _, suffix in ipairs({ '', ' |' }) do
+            vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+                '| Header' .. suffix, '| ---' .. suffix, [[| Ends with \|]] .. suffix, '', 'After',
+            })
+            vim.api.nvim_win_set_cursor(0, { 5, 0 })
+            wrap.refresh(0)
+            local found = false
+            for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, own_ns, { 2, 0 }, { 2, -1 },
+                { details = true })) do
+                if mark[4].virt_text then
+                    local text = require('nvim_config.rendermark.image').virt_text_to_plain(mark[4].virt_text)
+                    assert.matches('^│%s*Ends with |%s*│$', text)
+                    found = true
+                end
+            end
+            assert.is_true(found, suffix)
+        end
     end)
 end)
 

@@ -1,5 +1,6 @@
 local wrap_text = require('nvim_config.rendermark.wrap.text')
 local table_state = require('nvim_config.rendermark.table_state')
+local deco = require('nvim_config.rendermark.deco')
 local html = require('nvim_config.rendermark.html')
 local M = {}
 local table_rows = table_state.rows
@@ -28,7 +29,7 @@ local function split_cells_pos(line)
     while a <= b and chars[a]:match('%s') do a = a + 1 end
     while b >= a and chars[b]:match('%s') do b = b - 1 end
     local lead = a <= b and chars[a] == '|'
-    local trail = b >= a and chars[b] == '|'
+    local trail = false
 
     local cells, cur = {}, {}
     local i = a
@@ -38,6 +39,7 @@ local function split_cells_pos(line)
             cur[#cur + 1] = { c = '|', b = pos[i + 1] }
             i = i + 2
         elseif c == '|' then
+            trail = i == b
             cells[#cells + 1] = cur
             cur = {}
             i = i + 1
@@ -209,6 +211,8 @@ local function styled_cell(chars, runs, breaks)
             end
             if ch.image then
                 items[#items + 1] = ch.image
+            elseif ch.error then
+                add(ch.c, 'WarningMsg')
             else
                 add(ch.c, nil)
             end
@@ -227,6 +231,8 @@ local function styled_cell(chars, runs, breaks)
         local r = runs[ri]
         if ch.image then
             items[#items + 1] = ch.image
+        elseif ch.error then
+            add(ch.c, 'WarningMsg')
         elseif not (r and ch.b >= r.s) then
             add(ch.c, nil)
         elseif r.conceal == '' then
@@ -285,13 +291,16 @@ end
 
 -- Render a pipe table as a boxed grid: source rows are overlaid, borders and
 -- continuations are virt_lines. The cursor row stays raw.
-function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config, ns)
+function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config, ns, starts)
     local lines = vim.api.nvim_buf_get_lines(buf, t_start, t_end + 1, false)
     if #lines < 2 then
         return
     end
 
-    local aligns = M.parse_aligns(lines[2])
+    local prefix = lines[1]:sub(1, starts[t_start] or 0)
+    local prefix_width = dw(prefix)
+    avail = math.max(1, avail - prefix_width)
+    local aligns = M.parse_aligns(lines[2]:sub((starts[t_start + 1] or 0) + 1))
     local image = require('nvim_config.rendermark.image')
     local cell_w = tonumber(vim.g.neopp_cell_width_px) or 10
     local cell_h = tonumber(vim.g.neopp_cell_height_px) or 18
@@ -326,6 +335,12 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
             else
                 chars[#chars + 1] = ch
             end
+            if img and img.error and offset < img.byte_end_col
+                and offset + #ch.c >= img.byte_end_col then
+                for _, c in ipairs(vim.fn.split(image.image_error_text(img) or '', '\\zs')) do
+                    chars[#chars + 1] = { c = c, b = ch.b, error = true }
+                end
+            end
             offset = offset + #ch.c
         end
         return chars
@@ -333,8 +348,19 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
 
     local function styled_row(lnum0)
         local row = {}
-        for c, cell in ipairs(M.split_cells_pos(lines[lnum0 - t_start + 1])) do
-            row[c] = styled_cell(image_chars(cell, lnum0), inline[lnum0], html.table_breaks(buf, lnum0))
+        local start = starts[lnum0] or 0
+        local cells = M.split_cells_pos(lines[lnum0 - t_start + 1]:sub(start + 1))
+        for c = 1, #aligns do
+            local cell = cells[c]
+            if cell and start > 0 then
+                local chars = {}
+                for i, ch in ipairs(cell.chars) do
+                    chars[i] = { c = ch.c, b = ch.b + start }
+                end
+                cell = { text = cell.text, chars = chars }
+            end
+            row[c] = cell and styled_cell(image_chars(cell, lnum0), inline[lnum0],
+                html.table_breaks(buf, lnum0)) or {}
         end
         return row
     end
@@ -429,7 +455,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
                     rpad = extra - lpad
                 end
                 push_chunk(chunks, string.rep(' ', lpad + 1), config.hl)
-                local col = 2 + lpad
+                local col = prefix_width + 2 + lpad
                 for prev = 1, c - 1 do col = col + widths[prev] + 3 end
                 for _, it in ipairs(row) do
                     if it.image then
@@ -455,15 +481,22 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
 
     local function overlay(lnum0, chunks)
         local raw = lines[lnum0 - t_start + 1] or ''
-        if #raw > 0 then
-            vim.api.nvim_buf_set_extmark(buf, ns, lnum0, 0, { end_col = #raw, conceal = '' })
+        local start = starts[lnum0] or 0
+        if #raw > start then
+            vim.api.nvim_buf_set_extmark(buf, ns, lnum0, start, { end_col = #raw, conceal = '' })
         end
-        vim.api.nvim_buf_set_extmark(buf, ns, lnum0, 0,
+        vim.api.nvim_buf_set_extmark(buf, ns, lnum0, start,
             { virt_text = chunks, virt_text_pos = 'overlay' })
     end
     local function vlines(lnum0, rows, above)
         if #rows == 0 then
             return
+        end
+        if prefix_width > 0 then
+            local lead = deco.prefix_chunks(prefix, prefix_width) or { { string.rep(' ', prefix_width) } }
+            for i, row in ipairs(rows) do
+                rows[i] = vim.list_extend(vim.deepcopy(lead), row)
+            end
         end
         vim.api.nvim_buf_set_extmark(buf, ns, lnum0, 0,
             { virt_lines = rows, virt_lines_above = above or nil })

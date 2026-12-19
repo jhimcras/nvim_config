@@ -5,6 +5,68 @@ from tmux_case import TmuxCase
 
 
 class Markdown(TmuxCase):
+    def open_wrap_table(self):
+        self.file('wrap.md', '| H1 | H2 |\n| --- | --- |\n| A | B |\n\n' + 'long ' * 80 + 'tail\n')
+        self.command('edit wrap.md')
+        self.keys('G')
+        self.wait_screen('├')
+
+    def test_wrap_disables_table_from_another_buffer(self):
+        self.open_wrap_table()
+        self.command('vnew side.txt')
+        self.command('MarkdownWrapToggle')
+        self.keys('C-w', 'p')
+        self.wait_screen('| H1 | H2 |')
+        self.assertNotIn('├', self.screen())
+        self.assertFalse(self.lua("return vim.b.markdown_visual_wrap"))
+        self.assertTrue(self.lua("return require('nvim_config.rendermark.wrap').table_row("
+                                 "vim.api.nvim_get_current_buf(), 2) == nil"))
+
+    def test_wrap_restores_options_and_table_on_filetype_change(self):
+        self.open_wrap_table()
+        self.command('MarkdownWrapToggle')
+        self.command('setlocal wrap linebreak breakindent statuscolumn=ORIGINAL')
+        self.command('MarkdownWrapToggle')
+        self.wait_screen('├')
+        self.command('setlocal filetype=text')
+        self.wait_screen('| H1 | H2 |')
+        self.assertNotIn('├', self.screen())
+        self.assertEqual([True, True, True, 'ORIGINAL'],
+                         self.lua('return {vim.wo.wrap, vim.wo.linebreak, vim.wo.breakindent, vim.wo.statuscolumn}'))
+
+    def test_wrap_toggle_restores_native_linebreak_and_indent(self):
+        self.open_wrap_table()
+        self.command('MarkdownWrapToggle')
+        self.command('setlocal wrap linebreak breakindent')
+        self.command('MarkdownWrapToggle')
+        self.wait_screen('├')
+        self.command('MarkdownWrapToggle')
+        self.assertEqual([True, True, True],
+                         self.lua('return {vim.wo.wrap, vim.wo.linebreak, vim.wo.breakindent}'))
+
+    def test_wrap_preserves_the_other_split_when_scrolled_horizontally(self):
+        self.open_wrap_table()
+        self.command('rightbelow vsplit')
+        self.keys('$')
+        self.wait_lua('return vim.fn.winsaveview().leftcol > 0', True)
+        left = '\n'.join(line[:55] for line in self.screen().splitlines())
+        self.assertIn('│ H1', left)
+        self.assertIn('├', left)
+
+    def test_wrap_uses_native_wrap_in_a_narrow_window(self):
+        self.file('narrow.md', 'start ' + 'word ' * 17 + 'END\n')
+        self.command('rightbelow 19vsplit narrow.md')
+        self.wait_lua('return vim.api.nvim_win_get_width(0)', 19)
+        self.wait_lua('return vim.wo.wrap', True)
+        self.wait_screen('END')
+
+    def test_quoted_table_has_two_columns(self):
+        self.file('quoted.md', '> | H1 | H2 |\n> | --- | --- |\n> | A | B |\n\nAfter\n')
+        self.command('edit quoted.md')
+        self.keys('G')
+        self.wait_screen('▎ │ H1')
+        self.assertRegex(self.screen(), r'▎ │\s+A\s+│\s+B\s+│')
+
     def test_markdown_does_not_start_an_lsp_client(self):
         # core excludes external LSP processes even when the host has mdloom.
         self.file('plain.md', '# title\n\ntext\n')

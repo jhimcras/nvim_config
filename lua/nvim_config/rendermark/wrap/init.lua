@@ -153,7 +153,7 @@ local function render_range(buf, first, last, width, cursor_row, images_active)
     end
 
     for _, t in ipairs(tables) do
-        table_render.render_table(buf, t[1], t[2], width, cursor_row, inline, config, ns)
+        table_render.render_table(buf, t[1], t[2], width, cursor_row, inline, config, ns, t[3])
     end
 
     -- rendermark.image lays out image-link lines itself.
@@ -275,6 +275,14 @@ local function remember(win, buf, key, segs, cursor_row)
     typing[win] = nil
 end
 
+local function clear_render(buf)
+    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    table_rows[buf] = nil
+    deco.clear(buf)
+    html.clear(buf)
+    owner[buf] = nil
+end
+
 function M.refresh(win)
     if not win or win == 0 then
         win = vim.api.nvim_get_current_win()
@@ -286,33 +294,38 @@ function M.refresh(win)
     if not buffer_enabled(buf) then
         return
     end
+    local info = vim.fn.getwininfo(win)[1]
+    local width = text_width(win, info)
+    local narrow = width < config.min_text_width
+    if vim.wo[win].wrap ~= narrow then vim.wo[win].wrap = narrow end
+    local images_active = require('nvim_config.rendermark.image').is_active()
+    if narrow or info.leftcol > 0 then
+        rendered[win] = nil
+        -- These extmarks are buffer-wide. Prefer a split that can display them.
+        for _, other in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
+            if other ~= win and vim.api.nvim_win_get_buf(other) == buf then
+                local other_info = vim.fn.getwininfo(other)[1]
+                if other_info.leftcol == 0 and text_width(other, other_info) >= config.min_text_width then
+                    if owner[buf] ~= other or not rendered[other]
+                        or rendered[other].key ~= view_key(other, buf, other_info, images_active) then
+                        M.refresh(other)
+                    end
+                    return
+                end
+            end
+        end
+        clear_render(buf)
+        return
+    end
     if is_markdown_buffer(buf) then deco.visible_fences(buf, true) end
 
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
     table_rows[buf] = {}
     deco.clear(buf)
-    rendered[win] = nil
-    owner[buf] = nil
-
-    -- Can't compensate leftcol per line; clear and bail until it's back to 0.
-    local leftcol = vim.api.nvim_win_call(win, function()
-        return vim.fn.winsaveview().leftcol
-    end)
-    if leftcol > 0 then
-        html.clear(buf)
-        return
-    end
-
-    local info = vim.fn.getwininfo(win)[1]
-    local width = text_width(win, info)
-    if width < config.min_text_width then
-        return
-    end
-
+    info = vim.fn.getwininfo(win)[1]
     -- read_mode wraps the cursor line too: -1 matches no line.
     local cursor_row = vim.w[win].read_mode_active and -1
         or vim.api.nvim_win_get_cursor(win)[1]
-    local images_active = require('nvim_config.rendermark.image').is_active()
     -- Keep the line above topline decorated so Ctrl-Y scrolls one row at a time.
     local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
     html.refresh(buf, cursor_row - 1, segs)
@@ -501,7 +514,10 @@ function M.apply(win)
 
     if saved_state[w] == nil then
         saved_state[w] = {
+            buf = buf,
             wrap = vim.wo[w].wrap,
+            linebreak = vim.wo[w].linebreak,
+            breakindent = vim.wo[w].breakindent,
             statuscolumn = vim.wo[w].statuscolumn,
             conceallevel = vim.wo[w].conceallevel,
             scrolloff = vim.wo[w].scrolloff,
@@ -509,7 +525,7 @@ function M.apply(win)
     end
 
     vim.b[buf].markdown_visual_wrap = true
-    vim.wo[w].wrap = false
+    vim.wo[w].wrap = text_width(w, vim.fn.getwininfo(w)[1]) < config.min_text_width
     vim.wo[w].linebreak = false
     vim.wo[w].breakindent = false
     -- A cursor row whose virt_lines outgrow the window can't keep a scrolloff
@@ -530,31 +546,34 @@ function M.apply(win)
     schedule_refresh(w)
 end
 
-function M.disable(win)
-    win = win or 0
-    local w = win == 0 and vim.api.nvim_get_current_win() or win
-    local buf = vim.api.nvim_win_get_buf(w)
-
-    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    table_rows[buf] = nil
+local function restore_window(w)
     rendered[w] = nil
-    owner[buf] = nil
-    deco.clear(buf)
-    html.clear(buf)
-    vim.b[buf].markdown_visual_wrap = false
-    deco.visible_fences(buf, false)
-
     local saved = saved_state[w]
     if saved then
         vim.wo[w].wrap = saved.wrap
+        vim.wo[w].linebreak = saved.linebreak
+        vim.wo[w].breakindent = saved.breakindent
         vim.wo[w].statuscolumn = saved.statuscolumn
         vim.wo[w].conceallevel = saved.conceallevel
         vim.wo[w].scrolloff = saved.scrolloff
         saved_state[w] = nil
     end
+end
+
+local function disable_buffer(buf)
+    clear_render(buf)
+    vim.b[buf].markdown_visual_wrap = false
+    deco.visible_fences(buf, false)
+    for _, w in ipairs(vim.fn.win_findbuf(buf)) do
+        restore_window(w)
+    end
     if require('nvim_config.rendermark.image').is_active() then
         require('nvim_config.rendermark.image').schedule_image_sync()
     end
+end
+
+function M.disable(win)
+    disable_buffer(vim.api.nvim_win_get_buf(win or 0))
 end
 
 function M.toggle()
@@ -566,6 +585,9 @@ function M.toggle()
 end
 
 local function apply_current_window()
+    local win = vim.api.nvim_get_current_win()
+    local buf = vim.api.nvim_get_current_buf()
+    if saved_state[win] and saved_state[win].buf ~= buf then restore_window(win) end
     if vim.g.markdown_visual_wrap_enabled == false then
         return
     end
@@ -575,9 +597,20 @@ local function apply_current_window()
     end
     if is_markdown_buffer(0) then
         M.apply(0)
-    elseif saved_state[vim.api.nvim_get_current_win()] then
-        -- 'statuscolumn' is window-local; don't leak it to other buffers.
-        M.disable(0)
+    elseif vim.b[buf].markdown_visual_wrap then
+        disable_buffer(buf)
+    end
+end
+
+local function normalize_markdown_undo(buf)
+    local undo = vim.b[buf].undo_ftplugin
+    if not undo then return end
+    -- Some runtimes install the same normal-mode maps in markdown.vim and
+    -- markdown.lua. The second unmap reports E31 when changing filetype.
+    local duplicate = 'sil! exe "nunmap <buffer> ]]" | sil! exe "nunmap <buffer> [["'
+    local start, finish = undo:find(duplicate, 1, true)
+    if start and undo:find('sil! nunmap <buffer> [[|sil! nunmap <buffer> ]]', 1, true) then
+        vim.b[buf].undo_ftplugin = undo:sub(1, start - 1) .. undo:sub(finish + 1)
     end
 end
 
@@ -637,12 +670,19 @@ function M.setup(opts)
     vim.api.nvim_create_user_command('MarkdownWrapToggle', function()
         if vim.g.markdown_visual_wrap_enabled == false then
             vim.g.markdown_visual_wrap_enabled = true
-            if is_markdown_buffer(0) then
-                M.apply(0)
+            for _, win in ipairs(vim.api.nvim_list_wins()) do
+                if vim.api.nvim_win_get_config(win).relative == ''
+                    and is_markdown_buffer(vim.api.nvim_win_get_buf(win)) then
+                    M.apply(win)
+                end
             end
         else
             vim.g.markdown_visual_wrap_enabled = false
-            M.disable(0)
+            for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+                if vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].markdown_visual_wrap then
+                    disable_buffer(buf)
+                end
+            end
         end
     end, {})
 
@@ -655,17 +695,21 @@ function M.setup(opts)
         group = group,
         pattern = 'wrap',
         callback = function()
-            if buffer_enabled(vim.api.nvim_get_current_buf()) and vim.wo.wrap then
+            local win = vim.api.nvim_get_current_win()
+            if buffer_enabled(vim.api.nvim_get_current_buf()) and vim.wo.wrap
+                and text_width(win, vim.fn.getwininfo(win)[1]) >= config.min_text_width then
                 vim.wo.wrap = false
-                schedule_refresh(vim.api.nvim_get_current_win())
+                schedule_refresh(win)
             end
         end,
     })
 
     vim.api.nvim_create_autocmd('FileType', {
         group = group,
-        pattern = { 'markdown', 'markdown.mdx' },
-        callback = apply_current_window,
+        callback = function(a)
+            if is_markdown_buffer(a.buf) then normalize_markdown_undo(a.buf) end
+            apply_current_window()
+        end,
     })
 
     vim.api.nvim_create_autocmd({ 'BufWinEnter', 'WinEnter' }, {
@@ -711,6 +755,7 @@ function M.setup(opts)
             win_seen[win], win_settled[win] = nil, nil
             last_cursor_row[win] = nil
             rendered[win], typing[win] = nil, nil
+            saved_state[win] = nil
         end,
     })
 

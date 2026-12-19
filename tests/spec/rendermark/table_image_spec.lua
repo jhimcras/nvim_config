@@ -62,6 +62,20 @@ describe('images inside rendered tables', function()
         vim.cmd('bwipeout!')
     end)
 
+    it('keeps the table grid aligned and shows the missing image path in its cell', function()
+        refresh({ 'prose', '| A | B |', '| --- | --- |',
+            '| ![Alt](missing.png) | Sibling |' }, 70)
+        local rows = grid(3)
+        local display = table.concat(rows, ' ')
+        assert.is_truthy(display:find('missing.png', 1, true))
+        assert.is_truthy(display:find('image not found', 1, true))
+        assert.is_truthy(display:find('Sibling', 1, true))
+        for _, row in ipairs(rows) do
+            assert.are.equal(vim.fn.strdisplaywidth(rows[1]), vim.fn.strdisplaywidth(row))
+        end
+        assert.same({}, wrap.table_row(0, 3) or {})
+    end)
+
     it('sizes the grid from images in both columns and sends each only once', function()
         refresh({ 'prose', '| a | b |', '|--|--|',
             '|![](' .. path .. ')|text<br>more|',
