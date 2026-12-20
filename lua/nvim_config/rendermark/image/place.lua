@@ -1,5 +1,6 @@
 local Module = {}
 
+local diff = require('nvim_config.rendermark.diff')
 local stable_hash = require('nvim_config.rendermark.image.hash').stable_hash
 
 function Module.new(M, state)
@@ -20,7 +21,7 @@ function Module.new(M, state)
     end)
     if not (ok_source and type(source_meta) == 'table'
         and source_meta.buf and vim.api.nvim_buf_is_valid(source_meta.buf)
-        and source_meta.win and vim.api.nvim_win_is_valid(source_meta.win)) then
+        and source_meta.win and vim.api.nvim_win_is_valid(source_meta.win) and not diff.active(source_meta.win)) then
       return nil
     end
     local source_w = vim.fn.getwininfo(source_meta.win)
@@ -50,7 +51,7 @@ function Module.new(M, state)
     local wins = {}
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       local w = vim.fn.getwininfo(win)
-      if w and w[1] then
+      if w and w[1] and not diff.active(win) then
         local info = w[1]
         local buf = vim.api.nvim_win_get_buf(win)
         local ok_config, win_config = pcall(vim.api.nvim_win_get_config, win)
@@ -683,6 +684,7 @@ function Module.new(M, state)
   -- One layout + decoration + payload pass. Returns whether the reservation changed
   -- and whether the provider refused an image just now.
   local function SyncPass()
+    diff.scope({ M.ensure_image_namespace() })
     decorations.begin()
     local payload = {}
     local cell_w = tonumber(vim.g.neopp_cell_width_px) or 10

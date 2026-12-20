@@ -159,7 +159,7 @@ end
 -- Which block the focused cursor is in; CursorMoved skips rendering while stable.
 function M.cursor_active_block_sig()
   local win = vim.api.nvim_get_current_win()
-  if not vim.api.nvim_win_is_valid(win) then return '' end
+  if not vim.api.nvim_win_is_valid(win) or vim.wo[win].diff then return '' end
   -- In a preview window, mirror the source block's sig to avoid thrashing.
   for _, st in pairs(diagram_states) do
     if st.float and st.float.win == win and st.float.source_win and st.float.block_id then
@@ -205,7 +205,7 @@ function M.get_layout_sig()
       s[#s + 1] = table.concat({
         tostring(w), tostring(buf), tostring(relative), tostring(row), tostring(col),
         tostring(width), tostring(height), tostring(info.topline or 0),
-        tostring(info.botline or 0), tostring(topfill), ft, tostring(changedtick),
+        tostring(info.botline or 0), tostring(topfill), ft, tostring(changedtick), tostring(vim.wo[w].diff),
       }, ':')
     end
   end
@@ -415,6 +415,11 @@ function M._init()
   vim.api.nvim_create_autocmd(
     { 'WinScrolled', 'WinResized', 'WinNew', 'BufWinEnter', 'WinClosed' },
     { group = autocmd_group, callback = function() M.schedule_image_sync() end })
+
+  vim.api.nvim_create_autocmd('OptionSet', {
+    group = autocmd_group, pattern = 'diff',
+    callback = function() M.schedule_image_sync() end,
+  })
 
   -- User dismissal (<C-w>z / :pclose) suppresses reopen until the cursor leaves.
   -- Unscheduled: st.programmatic_close is only set during synchronous teardown.

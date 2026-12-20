@@ -8,6 +8,7 @@ local deco = require('nvim_config.rendermark.deco')
 local html = require('nvim_config.rendermark.html')
 local inline_style = require('nvim_config.rendermark.wrap.inline')
 local table_render = require('nvim_config.rendermark.wrap.table')
+local diff = require('nvim_config.rendermark.diff')
 local table_state = require('nvim_config.rendermark.table_state')
 
 local defaults = {
@@ -25,7 +26,13 @@ local defaults = {
 
 local config = vim.deepcopy(defaults)
 local ns = vim.api.nvim_create_namespace('markdown_visual_wrap')
+local render_namespaces = {
+    ns,
+    vim.api.nvim_create_namespace('rendermark_deco'),
+    vim.api.nvim_create_namespace('rendermark_html'),
+}
 local group
+local diff_options = {}
 local saved_state = {} -- per-window saved options, keyed by window id
 local table_rows = table_state.rows
 M.table_row = table_state.table_row
@@ -86,10 +93,7 @@ function M.wrap_line(text, width1, widthN, indent, runs, inserts)
     return wrap_text.wrap_line(text, width1, widthN, indent, runs, inserts)
 end
 
-local function is_markdown_buffer(buf)
-    local ft = vim.bo[buf or 0].filetype
-    return ft == 'markdown' or ft == 'markdown.mdx'
-end
+local is_markdown_buffer = diff.is_markdown
 
 local function buffer_enabled(buf)
     return vim.g.markdown_visual_wrap_enabled ~= false and vim.b[buf].markdown_visual_wrap == true
@@ -288,7 +292,7 @@ function M.refresh(win, after_edit)
     if not win or win == 0 then
         win = vim.api.nvim_get_current_win()
     end
-    if not vim.api.nvim_win_is_valid(win) then
+    if not vim.api.nvim_win_is_valid(win) or diff.active(win) then
         return
     end
     local buf = vim.api.nvim_win_get_buf(win)
@@ -304,7 +308,7 @@ function M.refresh(win, after_edit)
         rendered[win] = nil
         -- These extmarks are buffer-wide. Prefer a split that can display them.
         for _, other in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
-            if other ~= win and vim.api.nvim_win_get_buf(other) == buf then
+            if other ~= win and vim.api.nvim_win_get_buf(other) == buf and not diff.active(other) then
                 local other_info = vim.fn.getwininfo(other)[1]
                 if other_info.leftcol == 0 and text_width(other, other_info) >= config.min_text_width then
                     if owner[buf] ~= other or not rendered[other]
@@ -380,7 +384,7 @@ end
 -- Cursor-only refresh: re-render the old and new cursor rows (and rows that came
 -- into view), else fall back to a full refresh when anything else changed.
 local function refresh_cursor(win)
-    if not vim.api.nvim_win_is_valid(win) then
+    if not vim.api.nvim_win_is_valid(win) or diff.active(win) then
         return
     end
     local buf = vim.api.nvim_win_get_buf(win)
@@ -530,6 +534,7 @@ end
 function M.apply(win)
     win = win or 0
     local w = win == 0 and vim.api.nvim_get_current_win() or win
+    if diff.active(w) then return end
     local buf = vim.api.nvim_win_get_buf(w)
 
     if saved_state[w] == nil then
@@ -597,6 +602,7 @@ function M.disable(win)
 end
 
 function M.toggle()
+    if diff.active(vim.api.nvim_get_current_win()) then return end
     if vim.b.markdown_visual_wrap then
         M.disable(0)
     else
@@ -604,21 +610,43 @@ function M.toggle()
     end
 end
 
-local function apply_current_window()
-    local win = vim.api.nvim_get_current_win()
-    local buf = vim.api.nvim_get_current_buf()
+local function apply_window(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    if diff.active(win) then
+        if not diff_options[win] then
+            restore_window(win)
+            diff_options[win] = { wrap = vim.wo[win].wrap, conceallevel = vim.wo[win].conceallevel }
+            if owner[buf] == win then
+                clear_render(buf)
+                for _, other in ipairs(vim.fn.win_findbuf(buf)) do
+                    if not diff.active(other) then schedule_refresh(other) end
+                end
+            end
+        end
+        if vim.wo[win].wrap then vim.wo[win].wrap = false end
+        if vim.wo[win].conceallevel ~= 0 then vim.wo[win].conceallevel = 0 end
+        return
+    end
+    if diff_options[win] then
+        if diff_options[win].wrap then vim.wo[win].wrap = true end
+        vim.wo[win].conceallevel = diff_options[win].conceallevel
+        diff_options[win] = nil
+    end
     if saved_state[win] and saved_state[win].buf ~= buf then restore_window(win) end
-    if vim.g.markdown_visual_wrap_enabled == false then
-        return
-    end
+    if vim.g.markdown_visual_wrap_enabled == false then return end
     -- Skip floating previews (LSP hover etc.); nvim styles those itself.
-    if vim.api.nvim_win_get_config(0).relative ~= '' then
-        return
-    end
-    if is_markdown_buffer(0) then
-        M.apply(0)
+    if vim.api.nvim_win_get_config(win).relative ~= '' then return end
+    if is_markdown_buffer(buf) then
+        M.apply(win)
     elseif vim.b[buf].markdown_visual_wrap then
         disable_buffer(buf)
+    end
+end
+
+local function sync_diff()
+    diff.scope(render_namespaces)
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if diff.active(win) or diff_options[win] then apply_window(win) end
     end
 end
 
@@ -706,18 +734,20 @@ function M.setup(opts)
         end
     end, {})
 
-    if not config.markdown then
-        return
-    end
-
-    -- Continuation rows already wrap the text; native wrap would draw it twice.
     vim.api.nvim_create_autocmd('OptionSet', {
         group = group,
-        pattern = 'wrap',
-        callback = function()
+        pattern = { 'diff', 'wrap', 'conceallevel' },
+        callback = function(a)
             local win = vim.api.nvim_get_current_win()
-            if buffer_enabled(vim.api.nvim_get_current_buf()) and vim.wo.wrap
+            if a.match == 'diff' then
+                -- :diffoff restores native window options after toggling 'diff'.
+                vim.schedule(sync_diff)
+            elseif diff.active(win) then
+                if vim.wo[win].wrap then vim.wo[win].wrap = false end
+                if vim.wo[win].conceallevel ~= 0 then vim.wo[win].conceallevel = 0 end
+            elseif a.match == 'wrap' and buffer_enabled(vim.api.nvim_get_current_buf()) and vim.wo.wrap
                 and text_width(win, vim.fn.getwininfo(win)[1]) >= config.min_text_width then
+                -- Continuation rows already wrap the text.
                 vim.wo.wrap = false
                 schedule_refresh(win)
             end
@@ -727,15 +757,31 @@ function M.setup(opts)
     vim.api.nvim_create_autocmd('FileType', {
         group = group,
         callback = function(a)
-            if is_markdown_buffer(a.buf) then normalize_markdown_undo(a.buf) end
-            apply_current_window()
+            if config.markdown and is_markdown_buffer(a.buf) then normalize_markdown_undo(a.buf) end
+            sync_diff()
+            apply_window(vim.api.nvim_get_current_win())
         end,
     })
 
-    vim.api.nvim_create_autocmd({ 'BufWinEnter', 'WinEnter' }, {
+    vim.api.nvim_create_autocmd({ 'BufWinEnter', 'WinEnter', 'VimEnter' }, {
         group = group,
-        callback = apply_current_window,
+        callback = function()
+            sync_diff()
+            apply_window(vim.api.nvim_get_current_win())
+        end,
     })
+
+    vim.api.nvim_create_autocmd('WinClosed', {
+        group = group,
+        callback = function(a)
+            diff_options[tonumber(a.match)] = nil
+            vim.schedule(sync_diff)
+        end,
+    })
+
+    if not config.markdown then
+        return
+    end
 
     -- Table dimensions depend on image availability and the GUI's cell metrics.
     vim.api.nvim_create_autocmd('User', {
@@ -752,7 +798,7 @@ function M.setup(opts)
     vim.api.nvim_set_decoration_provider(
         vim.api.nvim_create_namespace('markdown_visual_wrap_watch'), {
             on_win = function(_, win, buf, top, bot)
-                if not buffer_enabled(buf) then
+                if diff.active(win) or not buffer_enabled(buf) then
                     return
                 end
                 local seen = win_seen[win]
@@ -799,6 +845,7 @@ function M.setup(opts)
                 return
             end
             local win = vim.api.nvim_get_current_win()
+            if diff.active(win) then return end
             if a.event == 'CursorMoved' or a.event == 'CursorMovedI' then
                 local row = vim.api.nvim_win_get_cursor(win)[1]
                 local prev = last_cursor_row[win]

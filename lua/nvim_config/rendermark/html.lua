@@ -481,6 +481,7 @@ function M.clear(buf)
 end
 
 function M.toggle()
+    if vim.wo.diff then return false end
     local buf = vim.api.nvim_get_current_buf()
     local ft = vim.bo[buf].filetype
     if (ft ~= 'markdown' and ft ~= 'markdown.mdx')
@@ -525,7 +526,7 @@ function M.setup()
             local kind = vim.fn.getcmdtype()
             if vim.v.event.abort or kind ~= '/' and kind ~= '?' then return end
             local win = vim.api.nvim_get_current_win()
-            if not buffers[vim.api.nvim_win_get_buf(win)] then return end
+            if vim.wo[win].diff or not buffers[vim.api.nvim_win_get_buf(win)] then return end
             searching[win] = true
             vim.schedule(function()
                 searching[win] = nil

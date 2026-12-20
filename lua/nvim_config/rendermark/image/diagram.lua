@@ -15,6 +15,8 @@ function Module.new(M, state)
   local diagram_states = state.diagram_states
   local item_cache = state.item_cache
 
+  local diff = require('nvim_config.rendermark.diff')
+
   local function is_markdown(buf)
     local name = vim.api.nvim_buf_get_name(buf)
     local ext = vim.fn.fnamemodify(name, ':e'):lower()
@@ -326,7 +328,11 @@ function Module.new(M, state)
       local persistent = preview and preview.kind == 'split'
         and state.preview_cfg.split.lifecycle == 'persistent'
         and M.preview_active()
-      if preview and preview.kind == 'split' and not persistent then
+      if preview and preview.source_win and vim.api.nvim_win_is_valid(preview.source_win)
+          and diff.active(preview.source_win) then
+        cancel_live(st)
+        diagram_close_float(st)
+      elseif preview and preview.kind == 'split' and not persistent then
         local win = preview.source_win
         if not win or not vim.api.nvim_win_is_valid(win)
             or vim.api.nvim_win_get_buf(win) ~= preview.source_buf then
@@ -365,7 +371,7 @@ function Module.new(M, state)
   -- Block under the cursor, in the focused source window only.
   local function diagram_active_block(buf, items)
     local cur = vim.api.nvim_get_current_win()
-    if not vim.api.nvim_win_is_valid(cur) then return nil, nil end
+    if not vim.api.nvim_win_is_valid(cur) or diff.active(cur) then return nil, nil end
     if vim.w[cur].read_mode_active then return nil, nil end
 
     if vim.api.nvim_win_get_buf(cur) == buf then
@@ -440,7 +446,7 @@ function Module.new(M, state)
 
     -- Concealing needs conceallevel >= 2.
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-      if vim.api.nvim_win_is_valid(win) and (vim.wo[win].conceallevel or 0) < 2 then
+      if vim.api.nvim_win_is_valid(win) and not diff.active(win) and (vim.wo[win].conceallevel or 0) < 2 then
         pcall(function() vim.wo[win].conceallevel = 2 end)
       end
     end
