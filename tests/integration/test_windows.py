@@ -18,6 +18,23 @@ class Windows(TmuxCase):
         self.assertEqual(side, self.lua(
             "return vim.fn.winlayout()[2][2][2] == vim.api.nvim_get_current_win()"))
 
+    def test_reopen_restores_manual_fold_in_shared_buffer(self):
+        self.file("main.txt", "".join(f"line {i}\n" for i in range(1, 8)))
+        self.command("edit")
+        survivor = self.lua("return vim.api.nvim_get_current_win()")
+        self.command("vsplit")
+        self.command("setlocal foldmethod=manual foldenable")
+        self.command("2,4fold")
+        folds = "return {vim.fn.foldclosed(2), vim.fn.foldclosedend(2)}"
+        self.assertEqual([2, 4], self.lua(folds))
+        self.command("close")
+        self.command("Reopen")
+
+        self.assertEqual(2, self.lua("return #vim.api.nvim_tabpage_list_wins(0)"))
+        self.assertEqual([2, 4], self.lua(folds))
+        self.assertEqual(-1, self.lua(
+            f"return vim.api.nvim_win_call({survivor}, function() return vim.fn.foldclosed(2) end)"))
+
     def test_reopen_restores_the_alternate_file(self):
         self.file("first.txt", "first\n")
         self.file("second.txt", "second\n")

@@ -40,6 +40,36 @@ local function skippable(win)
     return vim.bo[api.nvim_win_get_buf(win)].buftype == 'terminal'
 end
 
+-- A shared buffer cannot supply the closed window's own manual folds on re-entry.
+-- Extract only the fold commands from Neovim's view; the rest would change buffers
+-- or overwrite unrelated window state. This preserves nested and open folds.
+local function capture_manual_folds()
+    local path = vim.fn.tempname()
+    local viewoptions = vim.o.viewoptions
+    vim.o.viewoptions = 'folds'
+    local saved = pcall(vim.cmd.mkview, { bang = true, args = { path }, mods = { noautocmd = true } })
+    vim.o.viewoptions = viewoptions
+    local read, lines = pcall(vim.fn.readfile, path)
+    vim.fn.delete(path)
+    if not saved or not read then return nil end
+
+    local folds = {}
+    local in_folds = false
+    for _, line in ipairs(lines) do
+        if line == 'silent! normal! zE' then
+            in_folds = true
+        elseif in_folds then
+            if line:match('^sil! %d+,%d+fold$') or line == 'let &fdl = &fdl'
+                or line:match('^%d+$') or line:match('^sil! normal! z[oc]$') then
+                folds[#folds + 1] = line
+            else
+                break
+            end
+        end
+    end
+    return in_folds and table.concat(folds, '\n') or nil
+end
+
 local function win_state(win)
     local buf = api.nvim_win_get_buf(win)
     local state = {
@@ -70,6 +100,10 @@ local function win_state(win)
         -- Column j/k aim for. getcurpos(win) is stale if the API moved another window's cursor.
         state.curswant = vim.fn.winsaveview().curswant
         state.jumps, state.jumpidx = unpack(vim.fn.getjumplist())
+        if vim.wo.foldmethod == 'manual' and state.buftype == '' and state.name ~= ''
+            and #vim.fn.win_findbuf(buf) > 1 then
+            state.manual_folds = capture_manual_folds()
+        end
         state.arglist = vim.fn.arglistid()
         if state.arglist ~= 0 then
             state.args = vim.fn.argv()
@@ -403,6 +437,14 @@ local function apply_view(win, state)
         end
     end
     set_options(false)
+    if state.manual_folds then
+        api.nvim_win_call(win, function()
+            vim.wo.foldenable = true
+            vim.cmd('silent! normal! zE')
+            pcall(api.nvim_exec2, state.manual_folds, {})
+            vim.wo.foldenable = state.options.foldenable
+        end)
+    end
     -- Without a neighbour, leftover rows would go into cmdheight.
     if has_neighbour(win, 'h', 'l') then
         pcall(api.nvim_win_set_width, win, state.width)
