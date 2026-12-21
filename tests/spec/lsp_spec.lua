@@ -172,6 +172,7 @@ describe('lsp', function()
         local original_diagnostic_config
         local original_luals
         local original_buf_detach_client
+        local original_get_name
 
         before_each(function()
             original_executable = vim.fn.executable
@@ -181,6 +182,7 @@ describe('lsp', function()
             original_diagnostic_config = vim.diagnostic.config
             original_luals = vim.env.LUALS
             original_buf_detach_client = vim.lsp.buf_detach_client
+            original_get_name = vim.api.nvim_buf_get_name
 
             vim.env.LUALS = '/opt/lua-language-server'
             vim.fn.executable = function(cmd) return cmd == 'clangd' and 1 or 0 end
@@ -198,15 +200,24 @@ describe('lsp', function()
             vim.diagnostic.config = original_diagnostic_config
             vim.env.LUALS = original_luals
             vim.lsp.buf_detach_client = original_buf_detach_client
+            vim.api.nvim_buf_get_name = original_get_name
         end)
 
-        local function on_attach_with_buffer(bufname)
+        local function on_attach_with_buffer(bufname, preserve_name)
             lsp.setup()
             local clangd_config = vim.lsp.config.clangd
             assert.is_table(clangd_config)
 
             local bufnr = vim.api.nvim_create_buf(false, true)
-            vim.api.nvim_buf_set_name(bufnr, bufname)
+            if preserve_name then
+                -- Linux Neovim can expand the backslash URI as a relative filename.
+                vim.api.nvim_buf_get_name = function(buf)
+                    if buf == bufnr then return bufname end
+                    return original_get_name(buf)
+                end
+            else
+                vim.api.nvim_buf_set_name(bufnr, bufname)
+            end
             vim.bo[bufnr].buftype = ''
             vim.api.nvim_set_current_buf(bufnr)
 
@@ -224,7 +235,7 @@ describe('lsp', function()
         end)
 
         it('detaches from a Windows fugitive blob buffer with backslash separators', function()
-            assert.is_true(on_attach_with_buffer([[fugitive:\\\D:\Source\proj\.git\\0\main.cpp]]))
+            assert.is_true(on_attach_with_buffer([[fugitive:\\\D:\Source\proj\.git\\0\main.cpp]], true))
         end)
 
         it('does not detach from a normal file buffer', function()

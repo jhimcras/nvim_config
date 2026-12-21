@@ -41,11 +41,12 @@ describe('file_info oil path', function()
 end)
 
 describe('file_info copy path', function()
-    local original_win, original_setreg, tmpdir
+    local original_win, original_setreg, original_get_name, tmpdir
 
     before_each(function()
         original_win = env.os.win
         original_setreg = vim.fn.setreg
+        original_get_name = vim.api.nvim_buf_get_name
         tmpdir = vim.uv.fs_realpath(vim.fn.tempname():match('^(.*)[/\\]')) .. '/copy_path_spec'
         vim.fn.mkdir(tmpdir, 'p')
         vim.cmd('enew')
@@ -54,6 +55,7 @@ describe('file_info copy path', function()
     after_each(function()
         env.os.win = original_win
         vim.fn.setreg = original_setreg
+        vim.api.nvim_buf_get_name = original_get_name
         vim.cmd('silent! %bwipeout!')
         vim.fn.delete(tmpdir, 'rf')
     end)
@@ -97,7 +99,13 @@ describe('file_info copy path', function()
 
     it('copies the Windows work tree for fugitive buffers on Windows', function()
         env.os.win = true
-        assert.are.same({ '+', [[D:\repo\dir]] }, copied([[fugitive:\\\D:\repo\dir\.git\\]]))
+        local bufnr = vim.api.nvim_get_current_buf()
+        -- Linux Neovim can expand the backslash URI as a relative filename.
+        vim.api.nvim_buf_get_name = function(buf)
+            if buf == bufnr then return [[fugitive:\\\D:\repo\dir\.git\\]] end
+            return original_get_name(buf)
+        end
+        assert.are.same({ '+', [[D:\repo\dir]] }, copied())
     end)
 end)
 
