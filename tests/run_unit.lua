@@ -8,14 +8,15 @@ local function run_directory(target)
     local busted = vim.api.nvim_get_runtime_file('lua/plenary/busted.lua', false)[1]
     assert(busted, 'plenary.nvim not found on runtimepath')
     local plenary_dir = vim.fn.fnamemodify(busted, ':h:h:h')
-    vim.env.PLENARY_TEST_TIMEOUT = timeout_ms
 
-    local paths = require('plenary.test_harness')._find_files_to_run(target)
+    local paths = vim.fs.find(function(name)
+        return name:match('_spec%.lua$') ~= nil
+    end, { path = target, type = 'file', limit = math.huge })
     assert(#paths > 0, 'No specs found: ' .. target)
     local jobs = {}
-    for _, p in ipairs(paths) do
-        local file = p:absolute()
-        io.stdout:write('Scheduling: ' .. p.filename .. '\n')
+    for _, path in ipairs(paths) do
+        local file = vim.fn.fnamemodify(path, ':p')
+        io.stdout:write('Scheduling: ' .. path .. '\n')
         jobs[#jobs + 1] = {
             file = file,
             proc = vim.system({
