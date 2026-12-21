@@ -17,6 +17,9 @@ class Launcher(TmuxCase):
         self.lua("require('nvim_config.prjroot').ClearCache(); return true")
 
     def test_general_output_ansi_jump_and_buffer_reuse(self):
+        self.file("sub/main.txt", "other\nother\nother\n")
+        self.file("entry.txt", "entry\n")
+        self.command("edit entry.txt")
         self.command("lua require('nvim_config.launcher').LaunchObject('build')")
         self.wait_lua("return vim.bo.filetype", "launcher")
         buf = self.lua("return vim.api.nvim_get_current_buf()")
@@ -28,8 +31,9 @@ class Launcher(TmuxCase):
         self.keys("]", "e")
         self.wait_lua("return vim.api.nvim_get_current_line()", "main.txt:3:2 error")
         self.keys("Enter")
-        self.wait_lua("return vim.fn.expand('%:t')", "main.txt")
+        self.wait_lua("return vim.api.nvim_buf_get_name(0)", str(self.project / "main.txt"))
         self.assertEqual([3, 1], self.lua("return vim.api.nvim_win_get_cursor(0)"))
+        self.assertEqual(0, self.lua("return vim.fn.getqflist({winid = 0}).winid"))
         self.assertTrue(self.lua(f"return vim.api.nvim_buf_is_valid({buf})"))
         self.command("lua require('nvim_config.launcher').LaunchObject('build')")
         self.wait_lua("return vim.api.nvim_get_current_buf()", buf)

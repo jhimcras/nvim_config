@@ -160,7 +160,8 @@ function M.Jump()
     if match and match.filename then
         local launcher_buf = api.nvim_get_current_buf()
         local prjroot = vim.b.prjroot_folder or pr.GetCurrentProjectRoot()
-        local filename = ResolveLauncherFilename(match.filename, { nil, match.base_dir, prjroot })
+        -- Keep the as-is and optional base_dir entries visible to ipairs.
+        local filename = ResolveLauncherFilename(match.filename, { false, match.base_dir or false, prjroot })
         local candidates
 
         if not filename then
