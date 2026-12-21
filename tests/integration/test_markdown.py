@@ -129,6 +129,34 @@ class Markdown(TmuxCase):
         self.assertEqual(source.splitlines(), self.lua('return vim.api.nvim_buf_get_lines(0,0,-1,false)'))
         self.assertFalse(self.lua('return vim.bo.modified'))
 
+    def test_counted_ctrl_e_leaves_tall_image_like_separate_scrolls(self):
+        (self.project / 'tall.png').write_bytes(b'\x89PNG\r\n\x1a\n' + bytes(8)
+                                                + (160).to_bytes(4, 'big') + (2048).to_bytes(4, 'big'))
+        source = ('Before\n![tall](tall.png)\nAfter\nFourth\nFifth\nSixth\n'
+                  + ''.join(f'Row{i}\n' for i in range(60))
+                  + ''.join(f'Extra row {i}\n' for i in range(1, 66)))
+        self.command("lua vim.g.rendermark_img_stub=true; require('nvim_config.rendermark.image').setup({})")
+        offset = ("for _, e in pairs(_G.__rendermark_image_backend.stub_store) do "
+                  "if e.opts.buf == vim.api.nvim_get_current_buf() then "
+                  "return e.opts.text_grid_row*18-e.opts.dest_y_px end end")
+        results = []
+        for name, counts in (('single.md', ('80',)), ('split.md', ('77', '3'))):
+            self.file(name, source)
+            self.command('edit ' + name)
+            self.keys('2', 'G')
+            self.wait_lua("return vim.fn.line('.')", 2)
+            self.wait_lua(offset, 0)
+            for count in counts:
+                self.keys(count, 'C-e')
+                if count == '77':
+                    self.wait_lua(offset, 1386)
+                    self.assertEqual(2, self.lua("return vim.fn.line('.')"))
+            self.wait_lua("return vim.fn.line('.') > 2", True)
+            results.append(self.lua('local view = vim.fn.winsaveview(); '
+                                    'return {view.topline, view.topfill, view.lnum}'))
+        self.assertEqual(3, results[1][2])
+        self.assertEqual(results[1], results[0])
+
     def test_tall_image_offset_survives_edits_on_other_lines(self):
         (self.project / 'tall.png').write_bytes(b'\x89PNG\r\n\x1a\n' + bytes(8)
                                                 + (200).to_bytes(4, 'big') + (1500).to_bytes(4, 'big'))

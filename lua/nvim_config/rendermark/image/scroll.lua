@@ -80,7 +80,7 @@ function Module.new(M, state)
     return false
   end
 
-  function api.scroll_image(direction, count)
+  function api.scroll_image(direction, count, remainder_key)
     -- Layout may have changed since the last queued resize/edit synchronization.
     M.send_images()
     if api.image_scroll_cursor_moved() then M.send_images() end
@@ -97,7 +97,7 @@ function Module.new(M, state)
     M.send_images()
     local rest = (count or 1) - consumed
     if rest > 0 then
-      vim.cmd('normal! ' .. rest .. (direction > 0 and 'j' or 'k'))
+      vim.cmd('normal! ' .. rest .. (remainder_key or (direction > 0 and 'j' or 'k')))
       api.image_scroll_cursor_moved()
       M.send_images()
     end
@@ -118,6 +118,8 @@ function Module.new(M, state)
       }
       for _, spec in ipairs(keys) do
         local key, direction, page = unpack(spec)
+        -- Keep viewport scrolling for counts that run past the image edge.
+        local remainder_key = (key == '<C-e>' or key == '<C-y>') and vim.keycode(key) or nil
         local previous = vim.api.nvim_buf_call(buf, function() return vim.fn.maparg(key, 'n', false, true) end)
         vim.keymap.set('n', key, function()
           local count = vim.v.count1
@@ -125,7 +127,7 @@ function Module.new(M, state)
             local step = page <= 1 and math.max(1, math.floor(vim.api.nvim_win_get_height(0) * page)) or page
             count = count * step
           end
-          if api.scroll_image(direction, count) then return end
+          if api.scroll_image(direction, count, remainder_key) then return end
           local rhs = previous.rhs or key
           if previous.callback then
             rhs = previous.callback()
