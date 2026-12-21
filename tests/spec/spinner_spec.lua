@@ -1,9 +1,7 @@
 describe('status spinner', function()
     local spinner, callback, starts, closes, redraws
     local new_timer, redraw
-    before_each(function()
-        new_timer, redraw = vim.uv.new_timer, vim.api.nvim__redraw
-        starts, closes, redraws = 0, 0, {}
+    local function start(target)
         vim.uv.new_timer = function()
             return {
                 start = function(_, delay, interval, cb)
@@ -15,6 +13,13 @@ describe('status spinner', function()
                 close = function() closes = closes + 1 end,
             }
         end
+        local key = spinner.start(target)
+        vim.uv.new_timer = new_timer
+        return key
+    end
+    before_each(function()
+        new_timer, redraw = vim.uv.new_timer, vim.api.nvim__redraw
+        starts, closes, redraws = 0, 0, {}
         vim.api.nvim__redraw = function(opts) redraws[#redraws + 1] = opts.win end
         package.loaded['nvim_config.spinner'] = nil
         spinner = require('nvim_config.spinner')
@@ -33,8 +38,8 @@ describe('status spinner', function()
         local buf = vim.api.nvim_get_current_buf()
         vim.cmd('vsplit')
         local other = vim.api.nvim_get_current_win()
-        local a = spinner.start({ buf = buf })
-        local b = spinner.start({ win = win })
+        local a = start({ buf = buf })
+        local b = start({ win = win })
         tick()
         assert.equals(1, starts)
         assert.same({ other, win }, redraws)
@@ -49,8 +54,8 @@ describe('status spinner', function()
     it('skips hidden buffers and windows in another tab, then resumes', function()
         local buf = vim.api.nvim_get_current_buf()
         local win = vim.api.nvim_get_current_win()
-        local a = spinner.start({ buf = buf })
-        local b = spinner.start({ win = win })
+        local a = start({ buf = buf })
+        local b = start({ win = win })
         vim.cmd('tabnew')
         tick()
         assert.same({}, redraws)
@@ -62,7 +67,7 @@ describe('status spinner', function()
     end)
     it('removes invalid targets and closes the last timer', function()
         local buf = vim.api.nvim_create_buf(false, true)
-        spinner.start({ buf = buf })
+        start({ buf = buf })
         vim.api.nvim_buf_delete(buf, { force = true })
         tick()
         assert.same({}, redraws)
