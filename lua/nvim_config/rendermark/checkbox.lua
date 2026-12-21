@@ -5,7 +5,7 @@ local ut = require('nvim_config.util.map')
 
 local M = {}
 
-local function toggled(line, row, root)
+local function toggled(line, row, root, columns)
     local start = 1
     local quote_end = line:match('^%s*>%s*()', start)
     while quote_end do
@@ -25,7 +25,15 @@ local function toggled(line, row, root)
 
     local prefix, rest = line:sub(1, text - 1), line:sub(text)
     local box, tail = rest:match('^%[([ xX])%](.*)$')
-    if box and (tail == '' or tail:match('^%s')) then
+    local has_box = box and (tail == '' or tail:match('^%s'))
+    if columns then
+        local left, right = columns[1], columns[2]
+        local last = has_box and text + 2 or text
+        if left[3] > text or (left[3] == text and left[4] > 0) or right[3] < last then
+            return line
+        end
+    end
+    if has_box then
         local new_box = box == ' ' and 'x' or ' '
         return prefix .. '[' .. new_box .. ']' .. tail
     end
@@ -33,7 +41,7 @@ local function toggled(line, row, root)
 end
 
 -- Rows [first, last] (0-based) are replaced in one call; only changed lines are written back.
-local function toggle_rows(buf, first, last)
+local function toggle_rows(buf, first, last, block)
     if not vim.bo[buf].modifiable then
         vim.api.nvim_echo({ { 'Buffer is not modifiable', 'WarningMsg' } }, true, {})
         return
@@ -44,7 +52,7 @@ local function toggle_rows(buf, first, last)
     local lines = vim.api.nvim_buf_get_lines(buf, first, last + 1, false)
     local out, changed = {}, false
     for i, line in ipairs(lines) do
-        out[i] = toggled(line, first + i - 1, root)
+        out[i] = toggled(line, first + i - 1, root, block and block[i])
         changed = changed or out[i] ~= line
     end
     if changed then vim.api.nvim_buf_set_lines(buf, first, first + #lines, false, out) end
@@ -52,7 +60,13 @@ end
 
 function M.toggle_visual()
     local buf = vim.api.nvim_get_current_buf()
-    toggle_rows(buf, vim.fn.line("'<") - 1, vim.fn.line("'>") - 1)
+    local first, last = vim.fn.getpos("'<"), vim.fn.getpos("'>")
+    local block
+    if vim.fn.visualmode() == '\22' then
+        block = vim.fn.getregionpos(first, last, { type = '\22', eol = true })
+        if #block == 0 then return end
+    end
+    toggle_rows(buf, first[2] - 1, last[2] - 1, block)
 end
 
 function M.setup(_)
