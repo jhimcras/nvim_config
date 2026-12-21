@@ -26,7 +26,7 @@ function M.collect_inline(parser, buf, first, last, extra_conceals)
                 end
                 local hl = name ~= 'conceal' and ('@' .. name .. '.' .. lang) or nil
                 if hl or conceal then
-                    local r1, c1, r2, c2 = node:range()
+                    local r1, c1, _, r2, c2 = unpack(vim.treesitter.get_range(node, buf, m))
                     local prio = tonumber(metadata.priority or (m and m.priority)) or 100
                     seq = seq + 1
                     for row = math.max(r1, first), math.min(r2, last - 1) do
