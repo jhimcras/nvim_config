@@ -134,14 +134,18 @@ describe('coderunner automatic rendering', function()
     it('open rendering uses visible global blocks only and deduplicates pending keys', function()
         setup({ render_on_open = true })
         event('BufWinEnter'); event('BufWinEnter')
-        H.wait(function() return #calls > 0 end); local count = #calls
-        event('BufWinEnter'); settle(); assert.equals(count, #calls)
+        -- Each visible block has its own debounce timer. Wait for both to start.
+        H.wait(function() return #calls >= 2 end)
+        event('BufWinEnter'); settle(); assert.equals(2, #calls)
+        local ids = { calls[1].block.id, calls[2].block.id }
+        table.sort(ids)
+        assert.same({ 'one', 'two' }, ids)
         for _, job in ipairs(calls) do assert.is_true(job.opts.global_only) end
         auto.close(buf)
         H.write(root .. '/.coderunner.lua', "return { renderers = { localdot = { match = {'dot'}, formats = {'svg'}, cmd = {'local-tool'} } } }")
         vim.secure.read = function(path) return cache.read(path) end
         require('nvim_config.coderunner.trust').load(root)
-        auto.read(buf); event('BufWinEnter'); settle(); assert.equals(count, #calls)
+        auto.read(buf); event('BufWinEnter'); settle(); assert.equals(2, #calls)
     end)
     it('skips existing current images and suppresses repeated open failures', function()
         setup({ render_on_open = true })
