@@ -29,6 +29,11 @@ local function plantuml_cmd()
     end
     return { 'plantuml', '-t{format}', '-pipe' }
 end
+-- npm installs mmdc as a .cmd shim on Windows; CreateProcess only finds .exe by bare name.
+local function mmdc_path()
+    local shim = vim.fn.has('win32') == 1 and vim.fn.exepath('mmdc.cmd') or ''
+    return shim ~= '' and shim:gsub('/', '\\') or 'mmdc'
+end
 require'nvim_config.coderunner'.setup{
     diagnostics = true, -- execution/render diagnostics belong to coderunner.
     render_on_open = true, -- global renderers only; cache misses in the visible window.
@@ -39,7 +44,7 @@ require'nvim_config.coderunner'.setup{
         plantuml = { match = { 'plantuml', 'puml' }, formats = { 'png', 'svg' },
             input = 'stdin', output = 'stdout', cmd = plantuml_cmd() },
         mermaid = { match = { 'mermaid' }, ext = 'mmd', formats = { 'png', 'svg' },
-            cmd = { 'mmdc', '-i', '{file}', '-o', '{output}' } },
+            cmd = { mmdc_path(), '-i', '{file}', '-o', '{output}' } },
     },
 }
 require'nvim_config.rendermark'.setup{
