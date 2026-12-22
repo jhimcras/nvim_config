@@ -13,7 +13,8 @@ local function dead(pid)
     local f = io.open('/proc/' .. pid .. '/stat', 'r')
     if not f then return false end
     local stat = f:read('*a'); f:close()
-    return stat:match('%) Z ') ~= nil
+    -- The read fails with ESRCH when the process is reaped after the open.
+    return not stat or stat:match('%) Z ') ~= nil
 end
 
 describe('coderunner exec', function()
