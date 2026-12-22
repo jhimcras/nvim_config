@@ -19,21 +19,25 @@ local function toggled(line, row, root, columns)
     local node = root and root:named_descendant_for_range(row, marker - 1, row, marker)
     while node do
         local kind = node:type()
-        if kind == 'fenced_code_block' or kind == 'indented_code_block' then return line end
+        if kind == 'fenced_code_block' or kind == 'indented_code_block'
+            or kind == 'thematic_break' or kind == 'minus_metadata' or kind == 'plus_metadata' then
+            return line
+        end
         node = node:parent()
     end
 
     local prefix, rest = line:sub(1, text - 1), line:sub(text)
-    local box, tail = rest:match('^%[([ xX])%](.*)$')
-    local has_box = box and (tail == '' or tail:match('^%s'))
+    local box, tail = rest:match('^%[([^%[%]]+)%](.*)$')
+    local has_box = box and (tail == '' or tail:match('^%s')) and vim.fn.strchars(box) == 1
     if columns then
-        local left, right = columns[1], columns[2]
-        local last = has_box and text + 2 or text
-        if left[3] > text or (left[3] == text and left[4] > 0) or right[3] < last then
+        local left = columns[1]
+        local last = has_box and text + #box + 1 or text - 1
+        if left[3] > last or (has_box and left[3] == last and left[4] > 0) then
             return line
         end
     end
     if has_box then
+        if box ~= ' ' and box ~= 'x' and box ~= 'X' then return line end
         local new_box = box == ' ' and 'x' or ' '
         return prefix .. '[' .. new_box .. ']' .. tail
     end

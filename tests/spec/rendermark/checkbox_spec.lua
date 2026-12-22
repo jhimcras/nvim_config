@@ -49,6 +49,38 @@ describe('rendermark/checkbox.lua list edits', function()
             toggle({ '```md', '- literal', '```', '', '- plain', '', 'prose', '', '    - indented' }))
     end)
 
+    it('leaves thematic breaks untouched while toggling list items', function()
+        assert.are.same({ '- - -', '', '* * *', '', '> - - -', '', '- [ ] item' },
+            toggle({ '- - -', '', '* * *', '', '> - - -', '', '- item' }))
+    end)
+
+    it('leaves YAML front matter untouched while toggling body items', function()
+        assert.are.same({ '---', 'tags:', '- alpha', '---', '', '- [ ] item' },
+            toggle({ '---', 'tags:', '- alpha', '---', '', '- item' }))
+    end)
+
+    it('preserves single-character custom checkbox states', function()
+        local lines = { '- [-] cancelled', '- [?] question', '- [✓] done' }
+        assert.are.same(lines, toggle(lines))
+    end)
+
+    it('toggles blocks that include the list prefix or any checkbox column', function()
+        vim.bo[buf].filetype = 'markdown'
+        local function check(input, keys, expected)
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, input)
+            vim.api.nvim_win_set_cursor(0, { 1, 0 })
+            vim.api.nvim_feedkeys(vim.keycode(keys .. '<C-Space>'), 'x', false)
+            assert.are.same(expected, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+        end
+        local unchecked, checked = { '- [ ] task', '- [ ] second' }, { '- [x] task', '- [x] second' }
+        check(unchecked, '<C-v>j', checked)
+        check(unchecked, '4|<C-v>j', checked)
+        check(unchecked, '3|<C-v>jll', checked)
+        check({ '- task', '- second' }, '<C-v>j', unchecked)
+        check(unchecked, '7|<C-v>j', unchecked)
+        check(unchecked, 'Vj', checked)
+    end)
+
     it('toggles a nested quoted task through the normal-mode mapping', function()
         vim.bo[buf].filetype = 'markdown'
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '> > - [ ] quoted' })
