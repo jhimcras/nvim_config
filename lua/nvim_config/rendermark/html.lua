@@ -9,7 +9,7 @@ local buffers = {}
 local searching = {}
 local mapped = {} -- buffers whose j/k are set up
 local paint -- { ns, ids } while a view is being painted
-local code_span_query
+local code_span_query, inline_query
 local styles = {
     mark = 'RendermarkHtmlMark',
     u = 'RendermarkHtmlUnderline',
@@ -44,22 +44,28 @@ local function source_rows(buf, lines, has_backticks)
                 end
             end
         end
-        if has_backticks and pcall(vim.treesitter.language.add, 'markdown_inline') then
+        if has_backticks and trees and trees[1] and pcall(vim.treesitter.language.add, 'markdown_inline') then
             code_span_query = code_span_query or vim.treesitter.query.parse('markdown_inline', '(code_span) @code')
-            parser:parse(true)
-            parser:for_each_tree(function(tree, language)
-                if language:lang() ~= 'markdown_inline' then return end
-                for _, node in code_span_query:iter_captures(tree:root(), buf) do
-                    local first, col, last, finish = node:range()
-                    if first < last then
-                        for row = first, last do
-                            inline_code[row] = inline_code[row] or {}
-                            local start = row == first and col + 1 or 1
-                            inline_code[row][start] = row == last and finish or #lines[row + 1]
+            inline_query = inline_query or vim.treesitter.query.parse('markdown', '(inline) @inline')
+            -- Only code spans across rows matter here; injecting the whole buffer to find them is slow.
+            for _, inline in inline_query:iter_captures(trees[1]:root(), buf) do
+                local top, left, bottom = inline:range()
+                local text = top < bottom and vim.treesitter.get_node_text(inline, buf) or ''
+                if text:find('`', 1, true) then
+                    local tree = vim.treesitter.get_string_parser(text, 'markdown_inline'):parse()[1]
+                    for _, node in code_span_query:iter_captures(tree:root(), text) do
+                        local first, col, last, finish = node:range()
+                        if first < last then
+                            if first == 0 then col = col + left end
+                            for row = first, last do
+                                local code = inline_code[top + row] or {}
+                                inline_code[top + row] = code
+                                code[row == first and col + 1 or 1] = row == last and finish or #lines[top + row + 1]
+                            end
                         end
                     end
                 end
-            end)
+            end
         end
     end
     -- Fences inside <details> parse as raw HTML; detect them from source lines.

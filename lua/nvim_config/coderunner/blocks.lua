@@ -234,7 +234,7 @@ local function collect_blocks(root, text, lines, opts)
             local block
             if child_type == 'fenced_code_block' then
                 block = fence(child, node_type)
-            else
+            elseif child_type ~= 'pipe_table' then -- holds no blocks, only cells
                 collect(child, child_type)
             end
             if child_type ~= 'block_continuation' then

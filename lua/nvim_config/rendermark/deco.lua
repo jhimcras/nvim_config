@@ -66,15 +66,48 @@ local ns = base_ns -- namespace of the render_range call in progress
 local fence_query
 local fence_highlighters = {}
 
+local function query_source(name)
+    local parts = {}
+    for _, path in ipairs(vim.treesitter.query.get_files('markdown', name)) do
+        parts[#parts + 1] = table.concat(vim.fn.readfile(path), '\n')
+    end
+    return table.concat(parts, '\n')
+end
+
+-- One combined injection makes every parse inject the whole buffer, i.e. every table
+-- cell on each typed character. Without it only the visible rows are injected; HTML
+-- blocks are then parsed one by one.
+local function inject_visible_rows()
+    local source = query_source('injections'):gsub('%(#set! injection%.combined%)', '')
+    vim.treesitter.query.set('markdown', 'injections', source)
+end
+
+-- Each parse of rows drops the injected trees outside them, and the highlighter parses
+-- row by row under 'wrap'. Parsing a screenful more on each side keeps those trees.
+local function parse_with_margin(parser)
+    if rawget(parser, 'parse') then return end
+    local parse = parser.parse
+    parser.parse = function(self, range, on_parse)
+        if type(range) ~= 'table' or self:is_valid(false, range) then return parse(self, range, on_parse) end
+        local margin, merged = vim.o.lines, {}
+        for _, r in ipairs(type(range[1]) == 'table' and range or { range }) do
+            -- { first, last } or { first, col, last, col }
+            local first, last = math.max(0, r[1] - margin), (r[4] and r[3] + 1 or r[2]) + margin
+            local prev = merged[#merged]
+            if prev and first <= prev[2] and first >= prev[1] then
+                prev[2] = math.max(prev[2], last)
+            else
+                merged[#merged + 1] = { first, last }
+            end
+        end
+        return parse(self, merged, on_parse)
+    end
+end
+
 -- Strip conceal_lines from fence rows so each stays one screen row.
 local function query_with_visible_fences()
     if fence_query then return fence_query end
-    local parts = {}
-    for _, path in ipairs(vim.treesitter.query.get_files('markdown', 'highlights')) do
-        parts[#parts + 1] = table.concat(vim.fn.readfile(path), '\n')
-    end
-    local source = table.concat(parts, '\n')
-    fence_query = source:gsub('(%(%#set! conceal ""%)%s*)%(%#set! conceal_lines ""%)', '%1')
+    fence_query = query_source('highlights'):gsub('(%(%#set! conceal ""%)%s*)%(%#set! conceal_lines ""%)', '%1')
     return fence_query
 end
 
@@ -84,6 +117,7 @@ function M.visible_fences(buf, enable)
     if enable then
         local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
         if not ok then return end
+        parse_with_margin(parser)
         vim.treesitter.stop(buf)
         fence_highlighters[buf] = vim.treesitter.highlighter.new(parser,
             { queries = { markdown = query_with_visible_fences() } })
@@ -648,6 +682,7 @@ function M.setup(opts)
         config.highlight[group] = spec
     end
     define_highlights()
+    inject_visible_rows()
     vim.api.nvim_create_autocmd('ColorScheme', {
         group = vim.api.nvim_create_augroup('rendermark_deco', { clear = true }),
         callback = define_highlights,
