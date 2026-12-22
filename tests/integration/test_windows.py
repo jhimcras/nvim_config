@@ -137,6 +137,28 @@ class Windows(TmuxCase):
         self.command("wincmd p")
         self.assertEqual(0, self.lua("return vim.fn.haslocaldir()"))
 
+    def test_reopen_does_not_inherit_anchor_local_directory(self):
+        self.file("editor.txt", "EDITOR\n")
+        self.file("target.txt", "ROOT_TARGET\n")
+        self.file("sub/target.txt", "SUB_TARGET\n")
+        self.command("botright vsplit editor.txt")
+        self.keys("C-w", "h")
+        self.command("lcd sub")
+        self.keys("C-w", "l")
+        self.wait_lua("return vim.fn.expand('%:t')", "editor.txt")
+        self.assertEqual(0, self.lua("return vim.fn.haslocaldir()"))
+        self.command("close")
+        self.command("Reopen")
+        self.assertEqual("editor.txt", self.lua("return vim.fn.expand('%:t')"))
+        self.assertEqual(0, self.lua("return vim.fn.haslocaldir()"))
+        self.assertEqual(str(self.project), self.lua("return vim.fn.getcwd()"))
+        self.command("edit target.txt")
+        self.assertEqual("ROOT_TARGET", self.lua("return vim.fn.getline(1)"))
+        self.keys("C-w", "h")
+        self.wait_lua("return vim.fn.expand('%:t')", "main.txt")
+        self.assertEqual(1, self.lua("return vim.fn.haslocaldir()"))
+        self.assertEqual(str(self.project / "sub"), self.lua("return vim.fn.getcwd()"))
+
     def test_reopen_restores_full_height_window_beside_nested_split(self):
         for name in ("left.txt", "upper.txt", "lower.txt", "right.txt"):
             self.file(name, name + "\n")

@@ -419,6 +419,10 @@ local function apply_view(win, state)
     api.nvim_win_call(win, function()
         if state.lcd and vim.fn.isdirectory(state.lcd) == 1 then
             pcall(vim.cmd, 'lcd ' .. vim.fn.fnameescape(state.lcd))
+        elseif vim.fn.haslocaldir() == 1 then
+            -- Clear the anchor's inherited :lcd at the existing wider scope.
+            local cmd = vim.fn.haslocaldir(-1) == 1 and 'tcd ' or 'cd '
+            pcall(vim.cmd, cmd .. vim.fn.fnameescape(vim.fn.getcwd(-1)))
         end
         pcall(restore_args, state)
         pcall(restore_jumps, state)
