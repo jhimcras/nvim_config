@@ -602,3 +602,28 @@ class Windows(TmuxCase):
             self.keys("j")
             self.wait_lua(position, [2, 3, col, curswant])
         self.assert_no_errors()
+
+    def test_reopen_keeps_window_local_scroll(self):
+        self.file("main.txt", "".join(f"line {i}\n" for i in range(1, 101)))
+        self.command("edit")
+        self.command("rightbelow vsplit")
+        self.command("setlocal scroll=3")
+        state = "return {vim.fn.winnr(), vim.api.nvim_win_get_height(0), vim.wo.scroll}"
+        before = self.lua(state)
+        self.assertEqual([2, 3], [before[0], before[2]])
+        self.keys("g", "g", "C-d")
+        self.wait_lua("return vim.fn.line('.') > 1", True)
+        landed = self.lua("return vim.fn.line('.')")
+        self.keys("g", "g")
+        self.wait_lua("return vim.fn.line('.')", 1)
+        self.command("close")
+        self.wait_lua("return require('nvim_config.reopen').depth()", 1)
+        self.command("Reopen")
+        self.wait_lua("return #vim.api.nvim_tabpage_list_wins(0)", 2)
+
+        self.assertEqual(before, self.lua(state))
+        self.assertNotEqual(3, self.lua("return vim.wo[vim.fn.win_getid(1)].scroll"))
+        self.keys("C-d")
+        self.wait_lua("return vim.fn.line('.') > 1", True)
+        self.assertEqual(landed, self.lua("return vim.fn.line('.')"))
+        self.assert_no_errors()

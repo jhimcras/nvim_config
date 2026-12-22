@@ -17,7 +17,8 @@ local scheduled = false
 local discarding = false -- closing a half-built restore; not a user close
 
 -- Window-local options, which a split copies from the anchor instead of the closed window.
--- 'diff' and 'winfixbuf' are restored on their own; 'scroll' follows the height.
+-- 'diff' and 'winfixbuf' are restored on their own; 'scroll' follows the height,
+-- so a custom value goes on once the sizes settle (restore_scroll).
 local WIN_OPTIONS = {}
 for name, info in pairs(api.nvim_get_all_options_info()) do
     if info.scope == 'win' and not ({ diff = true, winfixbuf = true, scroll = true })[name] then
@@ -115,6 +116,11 @@ local function win_state(win)
     state.options = {}
     for _, name in ipairs(WIN_OPTIONS) do
         state.options[name] = api.nvim_get_option_value(name, { win = win, scope = 'local' })
+    end
+    local scroll = vim.wo[win].scroll
+    -- Half the height is the default, which Neovim sets on every height change.
+    if scroll ~= math.max(math.floor(vim.fn.getwininfo(win)[1].height / 2), 1) then
+        state.scroll = scroll
     end
     if state.buftype == 'quickfix' then
         local info = vim.fn.getloclist(win, { filewinid = 0 })
@@ -470,6 +476,14 @@ local function apply_view(win, state)
     end
 end
 
+-- Any height change resets 'scroll', so call this after every window has its size.
+local function restore_scroll(win, state)
+    if state.scroll then
+        -- E49 when the restored window is shorter than the value: keep the default.
+        pcall(api.nvim_set_option_value, 'scroll', state.scroll, { win = win, scope = 'local' })
+    end
+end
+
 -- A restored loclist loses filewinid (used by grep.lua); :lopen from the origin rebuilds it.
 local function restore_loclist(state, prev)
     if not api.nvim_win_is_valid(state.filewinid) then return false end
@@ -481,7 +495,9 @@ local function restore_loclist(state, prev)
         if tostring(err):find('E36') then return false, 'no_room' end
         return false
     end
-    apply_view(api.nvim_get_current_win(), state)
+    local win = api.nvim_get_current_win()
+    apply_view(win, state)
+    restore_scroll(win, state)
     return true
 end
 
@@ -581,6 +597,7 @@ local function restore_win(entry)
     end
     apply_view(win, state)
     api.nvim_set_current_win(win)
+    restore_scroll(win, state)
     return true
 end
 
@@ -657,6 +674,10 @@ local function restore_tab(entry)
     local focus = mapping[snap.cur]
     if focus and api.nvim_win_is_valid(focus) then api.nvim_set_current_win(focus) end
     if api.nvim_tabpage_is_valid(tab) then api.nvim_set_current_tabpage(tab) end
+    for old, win in pairs(mapping) do
+        local state = snap.states[old]
+        if state then restore_scroll(win, state) end
+    end
     return true
 end
 

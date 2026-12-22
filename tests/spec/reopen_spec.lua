@@ -297,6 +297,44 @@ describe('reopen', function()
         assert.are.equal(1, info.size)
     end)
 
+    it('restores a custom scroll option in every window of a closed tab', function()
+        vim.cmd('tabnew ' .. vim.fn.fnameescape(fresh_file('scroll.txt')))
+        vim.cmd('belowright split')
+        vim.cmd('belowright split')
+        vim.cmd('1resize 4')
+        vim.cmd('3resize 6')
+        local expected = { 1, 3, 2 }
+        for nr, scroll in ipairs(expected) do
+            vim.wo[vim.fn.win_getid(nr)].scroll = scroll
+        end
+
+        vim.cmd('tabclose')
+        flush()
+        assert.is_true(reopen.restore())
+        local actual = {}
+        for nr = 1, 3 do actual[nr] = vim.wo[vim.fn.win_getid(nr)].scroll end
+        assert.are.same(expected, actual)
+    end)
+
+    it('leaves a default scroll option to follow the restored height', function()
+        vim.cmd('belowright split ' .. vim.fn.fnameescape(fresh_file('scroll.txt')))
+        vim.cmd('close')
+        flush()
+        assert.is_nil(reopen.peek().state.scroll)
+    end)
+
+    it('keeps the default scroll option when the custom one exceeds the restored height', function()
+        vim.cmd('belowright split ' .. vim.fn.fnameescape(fresh_file('scroll.txt')))
+        vim.wo.scroll = vim.api.nvim_win_get_height(0)
+        vim.cmd('close')
+        flush()
+        reopen.peek().state.height = 4
+
+        assert.is_true(reopen.restore())
+        assert.are.equal(4, vim.api.nvim_win_get_height(0))
+        assert.are.equal(2, vim.wo.scroll)
+    end)
+
     it('restores the horizontal scroll of a nowrap window', function()
         local path = vim.fn.tempname() .. '_long.txt'
         vim.fn.writefile({ string.rep('x', 500) }, path)
