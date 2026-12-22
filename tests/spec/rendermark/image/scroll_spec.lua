@@ -147,6 +147,26 @@ describe('tall body image scrolling', function()
     assert.equals(80, offset())
   end)
 
+  it('scrolls the image with Visual j without moving the selection endpoint', function()
+    press('vj')
+    assert.equals('v', vim.fn.mode())
+    assert.equals(20, offset())
+    assert.equals(2, vim.api.nvim_win_get_cursor(win)[1])
+    press('<Esc>')
+  end)
+
+  it('enters the image on a half page and exposes all slices before leaving', function()
+    vim.api.nvim_win_set_cursor(win, { 1, 0 })
+    press('<C-d>')
+    assert.equals(2, vim.api.nvim_win_get_cursor(win)[1])
+    assert.equals(0, offset())
+    for expected = 100, 1800, 100 do
+      press('<C-d>')
+      assert.equals(expected, offset())
+      assert.equals(2, vim.api.nvim_win_get_cursor(win)[1])
+    end
+  end)
+
   it('clamps the offset when the window grows and the whole image fits', function()
     press('90j')
     vim.g.neopp_cell_height_px = 250

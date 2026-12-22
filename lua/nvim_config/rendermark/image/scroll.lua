@@ -52,7 +52,8 @@ function Module.new(M, state)
   end
 
   local function current_item()
-    if not M.is_active() or vim.fn.mode() ~= 'n' then return end
+    local mode = vim.fn.mode()
+    if not M.is_active() or (mode ~= 'n' and mode ~= 'v' and mode ~= 'V' and mode ~= '\22') then return end
     local win = vim.api.nvim_get_current_win()
     local w = windows[win]
     if not w or w.buf ~= vim.api.nvim_get_current_buf() then return end
@@ -104,6 +105,30 @@ function Module.new(M, state)
     return true
   end
 
+  local function enter_image_on_page(direction, count)
+    if not M.is_active() then return false end
+    local win = vim.api.nvim_get_current_win()
+    local w = windows[win]
+    if not w or w.buf ~= vim.api.nvim_get_current_buf() then return false end
+    local row = vim.api.nvim_win_get_cursor(win)[1] - 1
+    local nearest
+    for image_row, item in pairs(sync(w).rows) do
+      local distance = (image_row - row) * direction
+      if item.maximum > 0 and distance > 0 and distance <= count
+          and (not nearest or distance < nearest)
+          and vim.fn.foldclosed(image_row + 1) == -1 then
+        nearest = distance
+      end
+    end
+    if not nearest then return false end
+    api.image_scroll_cursor_moved()
+    vim.api.nvim_win_set_cursor(win, { row + nearest * direction + 1, 0 })
+    api.image_scroll_cursor_moved()
+    vim.cmd('normal! zt')
+    M.send_images()
+    return true
+  end
+
   function api.image_scroll_setup(group)
     local function attach(buf)
       if mapped[buf] or vim.bo[buf].filetype ~= 'markdown' then return end
@@ -128,6 +153,7 @@ function Module.new(M, state)
             count = count * step
           end
           if api.scroll_image(direction, count, remainder_key) then return end
+          if page == 0.5 and enter_image_on_page(direction, count) then return end
           local rhs = previous.rhs or key
           if previous.callback then
             rhs = previous.callback()
@@ -139,6 +165,12 @@ function Module.new(M, state)
           -- 'i' inserts before keys already typed ahead (jx, @a), keeping their order.
           vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(prefix .. rhs, true, false, true), 'ni', false)
         end, { buffer = buf, silent = true, desc = 'Scroll tall image or move normally' })
+      end
+      for key, direction in pairs({ j = 1, k = -1 }) do
+        vim.keymap.set('x', key, function()
+          if api.scroll_image(direction, vim.v.count1) then return end
+          vim.api.nvim_feedkeys(tostring(vim.v.count1) .. key, 'ni', false)
+        end, { buffer = buf, silent = true, desc = 'Scroll tall image or extend selection' })
       end
     end
     vim.api.nvim_create_autocmd({ 'FileType', 'BufEnter' }, {
