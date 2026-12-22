@@ -167,8 +167,10 @@ function Module.new(M, state)
         end, { buffer = buf, silent = true, desc = 'Scroll tall image or move normally' })
       end
       for key, direction in pairs({ j = 1, k = -1 }) do
+        local previous = vim.api.nvim_buf_call(buf, function() return vim.fn.maparg(key, 'x', false, true) end)
         vim.keymap.set('x', key, function()
           if api.scroll_image(direction, vim.v.count1) then return end
+          if previous.buffer == 1 and previous.callback then return previous.callback() end
           vim.api.nvim_feedkeys(tostring(vim.v.count1) .. key, 'ni', false)
         end, { buffer = buf, silent = true, desc = 'Scroll tall image or extend selection' })
       end

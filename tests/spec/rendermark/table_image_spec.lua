@@ -1,5 +1,6 @@
 local wrap = require('nvim_config.rendermark.wrap')
 local image = require('nvim_config.rendermark.image')
+local screen = dofile('tests/spec/rendermark/helpers.lua')
 
 describe('images inside rendered tables', function()
     local path, old_img, old_screenpos
@@ -14,21 +15,7 @@ describe('images inside rendered tables', function()
         wrap.refresh(0)
     end
 
-    local function grid(row)
-        local marks = vim.api.nvim_buf_get_extmarks(0,
-            vim.api.nvim_create_namespace('markdown_visual_wrap'), { row, 0 }, { row, -1 },
-            { details = true })
-        local out, first = {}, nil
-        for _, mark in ipairs(marks) do
-            local d = mark[4]
-            if d.virt_text then first = image.virt_text_to_plain(d.virt_text) end
-            for _, line in ipairs(d.virt_lines or {}) do
-                out[#out + 1] = image.virt_text_to_plain(line)
-            end
-        end
-        if first then table.insert(out, 1, first) end
-        return out
-    end
+    local function grid(row) return screen.line(row + 1) end
 
     before_each(function()
         vim.cmd('enew!')
@@ -121,10 +108,16 @@ describe('images inside rendered tables', function()
         for _, row in ipairs(grid(3)) do assert.is_true(vim.fn.strdisplaywidth(row) <= 35) end
     end)
 
-    it('reveals the cursor row and drops table geometry when disabled', function()
+    it('keeps the cursor row drawn, reveals it while inserting, and drops table geometry when disabled', function()
         refresh({ 'prose', '|a|b|', '|--|--|', '|![](' .. path .. ')|text|' })
         vim.api.nvim_win_set_cursor(0, { 4, 0 })
         wrap.refresh(0)
+        assert.are.equal(1, #wrap.table_row(vim.api.nvim_get_current_buf(), 3))
+        local get_mode = vim.api.nvim_get_mode
+        vim.api.nvim_get_mode = function() return { mode = 'i', blocking = false } end
+        local ok, err = pcall(wrap.refresh, 0)
+        vim.api.nvim_get_mode = get_mode
+        assert(ok, err)
         assert.are.same({}, wrap.table_row(vim.api.nvim_get_current_buf(), 3))
         assert.are.equal(0, #image.collect_markdown_images(vim.api.nvim_get_current_buf(), 0, 4))
         wrap.disable(0)

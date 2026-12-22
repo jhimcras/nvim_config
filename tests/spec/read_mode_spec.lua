@@ -181,29 +181,20 @@ describe('read_mode', function()
         assert.are.equal(0, #marks)
     end)
 
-    it('n includes a foreign hl_group extmark scheduled around the same time as the jump, on the wrapped rows', function()
+    it('n lays out a foreign extmark scheduled around the same time as the jump', function()
         -- Regression: n's wrap refresh must run after a foreign decorator's own
-        -- vim.schedule, or it snapshots extmarks before the highlight exists.
+        -- vim.schedule, or it measures the row before the extmark exists.
         local wrap = require('nvim_config.rendermark.wrap')
+        local screen = dofile('tests/spec/rendermark/helpers.lua')
         pcall(vim.api.nvim_del_augroup_by_name, 'markdown_visual_wrap')
-        wrap.setup({ left_pad = 0, right_pad = 0 })
+        wrap.setup({ max_width = 30, left_pad = 0, right_pad = 0 })
 
         read_mode.setup()
         local win = vim.api.nvim_get_current_win()
         local buf = vim.api.nvim_get_current_buf()
-
-        local width = vim.api.nvim_win_get_width(win)
-        -- MARK lies in a continuation row, clear of the match's IncSearch span.
-        local filler = string.rep('word ', width)
-        local long = filler .. 'MARK ' .. filler .. 'target'
-        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { long })
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'aaaa bbbb target', 'tail' })
         vim.bo[buf].filetype = 'markdown'
         vim.api.nvim_exec_autocmds('FileType', { pattern = 'markdown' })
-
-        local foreign_ns = vim.api.nvim_create_namespace('test_foreign_checkbox_deco')
-        local mark_col = #filler
-        local mark_end = mark_col + #'MARK'
-
         read_mode.enter(win)
         vim.api.nvim_win_set_cursor(win, { 1, 0 })
 
@@ -212,31 +203,19 @@ describe('read_mode', function()
             return vim.api.nvim_win_get_cursor(win)[2] == 0
         end)
 
+        local foreign_ns = vim.api.nvim_create_namespace('test_foreign_checkbox_deco')
         vim.schedule(function()
-            pcall(vim.api.nvim_buf_set_extmark, buf, foreign_ns, 0, mark_col, {
-                end_col = mark_end,
-                hl_group = 'Comment',
+            pcall(vim.api.nvim_buf_set_extmark, buf, foreign_ns, 0, 0, {
+                virt_text = { { string.rep('X', 20) } }, virt_text_pos = 'inline',
             })
         end)
         vim.cmd('normal n')
 
         local wrap_ns = vim.api.nvim_create_namespace('markdown_visual_wrap')
-        local function has_comment_chunk()
-            local marks = vim.api.nvim_buf_get_extmarks(buf, wrap_ns, { 0, 0 }, { 0, -1 }, { details = true })
-            for _, m in ipairs(marks) do
-                for _, row in ipairs(m[4].virt_lines or {}) do
-                    for _, chunk in ipairs(row) do
-                        if chunk[2] == 'Comment' then
-                            return true
-                        end
-                    end
-                end
-            end
-            return false
-        end
-        vim.wait(200, has_comment_chunk)
-
-        assert.is_true(has_comment_chunk())
+        vim.wait(200, function()
+            return #vim.api.nvim_buf_get_extmarks(buf, wrap_ns, { 0, 0 }, { 0, -1 }, {}) > 0
+        end)
+        assert.are.same({ string.rep('X', 20) .. 'aaaa bbbb', 'target' }, screen.line(1))
     end)
 
     it('finds the end-offset match across multibyte and combining characters', function()

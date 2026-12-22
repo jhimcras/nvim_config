@@ -4,7 +4,8 @@ Personal Neovim configuration.
 
 ## Requirements
 
-- Neovim >= 0.11 (uses `vim.lsp.config` / `vim.lsp.enable`)
+- Neovim >= 0.11 (uses `vim.lsp.config` / `vim.lsp.enable`); Markdown rendering needs 0.13,
+  whose native `wrap` leaves concealed text out of the line width
 - [pckr.nvim](https://github.com/lewis6991/pckr.nvim) (plugin manager)
 - [plenary.nvim](https://github.com/nvim-lua/plenary.nvim) (for tests)
 - ripgrep (for grep integration)
@@ -54,7 +55,8 @@ remove them once that configuration uses the new paths.
 | `lua/nvim_config/markdown.lua` | Glue between coderunner (renders) and rendermark (draws); neither requires the other |
 
 Markdown wrap orchestration, inline styles and table rendering live in
-`rendermark/wrap/`; `rendermark/table_state.lua` shares table placements with images.
+`rendermark/wrap/`; `rendermark/table_state.lua` shares table placements with images and
+`rendermark/view.lua` keeps decorations apart when windows share a buffer.
 `rendermark/image/` separates synchronization, placement, preview, diagram items
 from a provider, stub drawing, screen coordinates and layout. Link navigation and
 completion come from the mdloom language server (`lsp/servers/markdown.lua`).

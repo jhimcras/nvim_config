@@ -284,4 +284,44 @@ function M.wrap_line(text, width1, widthN, indent, runs, inserts)
     return { first_end_byte = byte_at[ranges[1][2] + 1], lines = lines, spans = spans }
 end
 
+-- Paddings that end screen rows of a window `full` columns wide, under native 'wrap'
+-- without 'linebreak': after each <br> and at every word wrap within `width`, which
+-- is below `full` so the space after the last word still fits its row.
+-- `breaks` are { first, last } 1-based byte ranges. Returns { { byte, columns } }.
+function M.fills(text, full, width, indent, runs, inserts, breaks)
+    local chars = vim.fn.split(text, '\\zs')
+    local byte_at, acc = {}, 0
+    for i, c in ipairs(chars) do
+        byte_at[i], acc = acc, acc + #c
+    end
+    byte_at[#chars + 1] = acc
+    local items = M.conceal_items(chars, byte_at, runs, inserts)
+    local out, first = {}, 1
+    local function segment(last, broken)
+        local part = {}
+        for i = first, last do part[#part + 1] = items[i] end
+        local lead = first == 1 and 0 or indent
+        local ranges = M.wrap_indices(part, width - lead, width - indent, indent)
+        if #ranges == 0 then ranges[1] = { 1, 0 } end
+        for k, range in ipairs(ranges) do
+            local stop = ranges[k + 1] and ranges[k + 1][1] - 1 or #part
+            local col = k == 1 and lead or indent
+            for i = range[1], stop do
+                col = col + part[i].w + (part[i].tab and vim.fn.strdisplaywidth('\t', col) or 0)
+            end
+            if (ranges[k + 1] or broken) and col < full then
+                out[#out + 1] = { byte_at[first + stop], full - col }
+            end
+        end
+        first = last + 1
+    end
+    for i in ipairs(chars) do
+        for _, token in ipairs(breaks or {}) do
+            if byte_at[i + 1] == token.last then segment(i, true) end
+        end
+    end
+    if first <= #chars then segment(#chars, false) end
+    return out
+end
+
 return M

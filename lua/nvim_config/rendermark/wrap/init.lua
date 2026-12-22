@@ -1,6 +1,8 @@
--- Soft-wrap for markdown: 'wrap' is off and continuation rows are virt_lines.
--- The cursor line stays raw on one row, since the cursor can't enter virt_lines.
--- Inline styling is re-created from treesitter highlight queries.
+-- Soft-wrap for markdown on native 'wrap', which counts concealed text as absent
+-- (Neovim 0.13). Every screen row is source text, so the cursor, search, selection
+-- and mouse need no translation. Where 'linebreak' can't do it (<br>, `max_width`)
+-- inline padding ends the rows instead. Pipe tables draw borders and wrapped cell
+-- rows as virt_lines.
 
 local M = {}
 local wrap_text = require('nvim_config.rendermark.wrap.text')
@@ -10,14 +12,15 @@ local inline_style = require('nvim_config.rendermark.wrap.inline')
 local table_render = require('nvim_config.rendermark.wrap.table')
 local diff = require('nvim_config.rendermark.diff')
 local table_state = require('nvim_config.rendermark.table_state')
+local views = require('nvim_config.rendermark.view')
 
 local defaults = {
     markdown = true,
     left_pad = 2,        -- left reading margin (columns), via 'statuscolumn'
-    right_pad = 2,       -- right reading margin (columns)
+    right_pad = 2,       -- columns a table leaves free on the right
     max_width = nil,     -- text column width cap (nil = no cap)
-    min_text_width = 20, -- don't wrap when the text column is narrower than this
-    hl = nil,            -- highlight group for continuation rows (nil = default)
+    min_text_width = 20, -- show plain source when the text column is narrower than this
+    hl = nil,            -- highlight group for table cells (nil = default)
     table = true,               -- render markdown tables with wrapped cells
     table_max_col_width = 30,   -- per-column width cap (display columns)
     table_min_col_width = 5,    -- per-column floor when the table must shrink
@@ -34,7 +37,9 @@ local render_namespaces = {
 local group
 local diff_options = {}
 local saved_state = {} -- per-window saved options, keyed by window id
+local list_patterns = {} -- buf -> 'formatlistpat' to restore
 local table_rows = table_state.rows
+local table_ticks = {} -- buf -> changedtick its table_rows belong to
 M.table_row = table_state.table_row
 M.table_source_rows = table_state.table_source_rows
 M.split_cells_pos = table_render.split_cells_pos
@@ -44,10 +49,10 @@ M.wrap_cell = table_render.wrap_cell
 M.compute_table_layout = table_render.compute_table_layout
 -- Per-window fold-change detection state (see the decoration provider in M.setup).
 local win_seen, win_settled = {}, {}
--- Last full render per window, for the incremental cursor path:
--- { buf, key, foreign, cursor, covered = { [row0] = true } }.
+-- Last full render per window, for the incremental cursor path: { buf, key, foreign,
+-- tick, cursor, covered = { [row0] = true }, tables, sigs = { [row0] = table row state },
+-- fills = rows with padding, unpadded = code, table and image rows }.
 local rendered = {}
-local owner = {} -- buf -> window whose render its namespaces hold
 local typing = {} -- win -> generation of the pending insert-mode refresh
 local TYPING_DEBOUNCE_MS = 100
 
@@ -71,21 +76,6 @@ end
 -- conceal_anchor ensures a replacement char is emitted once.
 function M.flatten_runs(intervals, line_len)
     return wrap_text.flatten_runs(intervals, line_len)
-end
-
--- Prepend the base row highlight; inline groups win.
-local function with_base(hl)
-    return wrap_text.with_base(config.hl, hl)
-end
-
--- Append a chunk, merging with the previous one when the hl stack matches.
-local function push_chunk(out, text, hl)
-    return wrap_text.push_chunk(out, text, hl)
-end
-
--- Chunks for byte range [sb, eb) of `line` under the flattened runs.
-local function slice_chunks(out, line, runs, sb, eb)
-    return wrap_text.slice_chunks(out, line, runs, sb, eb, config.hl)
 end
 
 -- Returns first_end_byte (nil if it fits), continuation lines, and their byte spans.
@@ -118,38 +108,159 @@ local function visible_segments(win, topline, botline)
     end)
 end
 
--- Decorate one visible range [first, last).
-local function render_range(win, buf, first, last, width, cursor_row, images_active)
-    -- Full parse so a partly visible table keeps its node range; captures stay in range.
-    local in_code, in_table, tables = {}, {}, {}
-    local inline = {} -- row -> flattened inline highlight/conceal runs
-    -- Foreign extmark metrics, so the break matches the displayed width.
-    local img_ns = vim.api.nvim_create_namespace('rendermark_neopp_images')
-    local ex_conceals, inserts = inline_style.collect_deco(buf, first, last, ns, img_ns)
+-- What table rows depend on besides the text: cursor, mode, selection, search.
+local function table_context(win)
+    local mode = vim.api.nvim_get_mode().mode
+    local ctx = { insert = mode:match('^[iR]') ~= nil }
+    if vim.w[win].read_mode_active then
+        ctx.insert = false
+    else
+        ctx.cursor = vim.api.nvim_win_get_cursor(win)
+    end
+    if win == vim.api.nvim_get_current_win() and mode:match('^[vV\22]') then
+        local a, b = vim.fn.getpos('v'), vim.fn.getpos('.')
+        if a[2] > b[2] or a[2] == b[2] and a[3] > b[3] then a, b = b, a end
+        ctx.visual = { mode = mode:sub(1, 1), first = a[2], last = b[2], from = a[3] - 1, to = b[3] - 1 }
+    end
+    local pattern = vim.v.hlsearch == 1 and vim.o.hlsearch and vim.fn.getreg('/') or ''
+    if pattern ~= '' then
+        local fold = vim.o.ignorecase and not (vim.o.smartcase and pattern:find('%u'))
+        ctx.search = (fold and '\\c' or '\\C') .. pattern
+    end
+    return ctx
+end
+
+-- State of one table row for its draw(), with a signature to skip repeats.
+local function table_row_state(buf, row, ctx, tall)
+    local state, sig = {}, ''
+    local on_cursor = ctx.cursor and ctx.cursor[1] == row + 1
+    if on_cursor and ctx.insert then return { raw = true }, 'raw' end
+    -- The rest only shows in wrapped cell rows.
+    if tall == false then return state, sig end
+    if on_cursor then
+        state.cursor = ctx.cursor[2]
+        sig = 'c' .. state.cursor
+    end
+    local v = ctx.visual
+    if v and (row + 1 < v.first or row + 1 > v.last) then v = nil end
+    if v then
+        local from = (v.mode == 'v' and row + 1 > v.first or v.mode == 'V') and 0 or v.from
+        local to = (v.mode == 'v' and row + 1 < v.last or v.mode == 'V') and math.huge or v.to
+        if from > to then from, to = to, from end
+        v = { from, to }
+        sig = sig .. 'v' .. from .. '-' .. to
+    end
+    local found
+    if ctx.search then
+        sig = sig .. '/' .. ctx.search
+        local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
+        local at = 0
+        while at <= #line do
+            local ok, m = pcall(vim.fn.matchstrpos, line, ctx.search, at)
+            if not ok or m[2] < 0 then break end
+            found = found or {}
+            found[#found + 1] = { m[2], m[3] }
+            at = math.max(m[3], m[2] + 1)
+        end
+    end
+    if v or found then
+        state.highlight = function(b)
+            if v and b >= v[1] and b <= v[2] then return 'Visual' end
+            for _, m in ipairs(found or {}) do
+                if b >= m[1] and b < m[2] then return 'Search' end
+            end
+        end
+    end
+    return state, sig
+end
+
+local function draw_table_row(last, buf, t, row, ctx)
+    local state, sig = table_row_state(buf, row, ctx)
+    t.draw(row, state)
+    if not t.tall[row] and not state.raw then sig = '' end
+    last.sigs[row] = sig
+end
+
+local function table_at(last, row)
+    for _, t in ipairs(last and last.tables or {}) do
+        if row >= t.first and row <= t.last then return t end
+    end
+end
+
+-- A table row stays rendered under the cursor, except while inserting; other rows
+-- reveal their source.
+local function sync_concealcursor(win)
+    if vim.w[win].read_mode_active or not saved_state[win] then return end
+    local last = rendered[win]
+    local want = last and table_at(last, vim.api.nvim_win_get_cursor(win)[1] - 1) and 'nvc'
+        or saved_state[win].concealcursor
+    if vim.wo[win].concealcursor ~= want then vim.wo[win].concealcursor = want end
+end
+
+-- End the screen rows of a line at `pad_width`, where 'linebreak' can't.
+local function pad_row(view, last_render, row, text, full, runs, inserts, breaks)
+    local indent = text:match('^%s*#') and 0 or M.compute_indent(text)
+    for _, fill in ipairs(wrap_text.fills(text, full, last_render.pad_width, indent, runs, inserts, breaks)) do
+        vim.api.nvim_buf_set_extmark(view.buf, view.wrap, row, fill[1], {
+            virt_text = { { string.rep(' ', fill[2]) } }, virt_text_pos = 'inline', hl_mode = 'combine',
+        })
+    end
+    last_render.fills[row] = true
+end
+
+-- Lay out tables and padded rows of one visible range [first, last).
+local function render_range(win, view, last_render, first, last, full, cursor_row, images_active)
+    local buf = view.buf
     local ts_ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
-    if ts_ok and parser then
-        -- Parse markdown_inline injections in the range.
-        local ok_tree, trees = pcall(function() return parser:parse({ first, last }) end)
-        local tree = ok_tree and trees and trees[1]
-        if tree then
-            local root = tree:root()
-            local cq = get_code_query()
-            if cq then
-                for _, node in cq:iter_captures(root, buf, first, last) do
-                    local r1, _, r2, c2 = node:range()
-                    if c2 == 0 then r2 = r2 - 1 end -- node ends at start of r2: exclude r2
-                    for l = r1, r2 do
-                        in_code[l] = true
-                    end
-                end
+    if not ts_ok or not parser then return end
+    local ok_tree, trees = pcall(function() return parser:parse({ first, last }) end)
+    local tree = ok_tree and trees and trees[1]
+    if not tree then return end
+    local root, skip = tree:root(), {}
+    local cq = get_code_query()
+    if cq then
+        for _, node in cq:iter_captures(root, buf, first, last) do
+            local r1, _, r2, c2 = node:range()
+            if c2 == 0 then r2 = r2 - 1 end -- node ends at start of r2: exclude r2
+            for l = r1, r2 do skip[l] = true end
+        end
+    end
+    local tables = {}
+    for _, t in ipairs(table_state.find_tables(buf, root, first, last)) do
+        for l = t[1], t[2] do skip[l] = true end
+        if not table_at(last_render, t[1]) then tables[#tables + 1] = t end
+    end
+
+    for row = first, last - 1 do last_render.unpadded[row] = skip[row] end
+    local padded = {}
+    local image = images_active and require('nvim_config.rendermark.image') or nil
+    for row = first, last - 1 do
+        last_render.fills[row] = nil
+        if not skip[row] and not html.is_hidden(buf, row) then
+            local breaks = html.breaks(buf, row)
+            local text = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
+            -- rendermark.image lays out image-link lines itself.
+            if image and image.line_has_image_link(text, buf) then
+                last_render.unpadded[row] = true
+            elseif last_render.pad_width then
+                padded[#padded + 1] = { row = row, text = text, breaks = breaks }
             end
-            tables = table_state.find_tables(buf, root, first, last)
-            for _, t in ipairs(tables) do
-                for l = t[1], t[2] do
-                    in_table[l] = true
-                end
-            end
-            inline = inline_style.collect_inline(parser, buf, first, last, ex_conceals)
+        end
+    end
+    if #tables == 0 and #padded == 0 then return end
+
+    -- Foreign extmark metrics, so the layout matches the displayed width.
+    local img_ns = vim.api.nvim_create_namespace('rendermark_neopp_images')
+    local conceals, inserts = inline_style.collect_deco(buf, first, last, view.wrap, img_ns,
+        function(ns_id) return views.visible(view, ns_id) end)
+    local inline = inline_style.collect_inline(parser, buf, first, last, conceals)
+
+    for _, item in ipairs(padded) do
+        local row, bytes = item.row, #item.text
+        for _, insert in ipairs(inserts[row] or {}) do bytes = bytes + insert.w end
+        if item.breaks or bytes > last_render.pad_width then
+            pad_row(view, last_render, row, item.text, full, row + 1 ~= cursor_row and inline[row] or nil,
+                inserts[row], item.breaks)
         end
     end
 
@@ -161,82 +272,51 @@ local function render_range(win, buf, first, last, width, cursor_row, images_act
             end
             return rows
         end)
-        table_render.render_table(buf, t[1], t[2], width, cursor_row, inline, config, ns, t[3], folded)
+        local grid = table_render.layout_table(buf, t[1], t[2], math.min(config.max_width or math.huge, full - config.right_pad),
+            inline, config, view.wrap, t[3], folded, table_state.window(win))
+        if grid then last_render.tables[#last_render.tables + 1] = grid end
     end
+end
 
-    -- rendermark.image lays out image-link lines itself.
-    local image = images_active and require('nvim_config.rendermark.image') or nil
-
-    for lnum = first, last - 1 do
-        if lnum + 1 ~= cursor_row and not in_code[lnum] and not in_table[lnum]
-            and not html.is_hidden(buf, lnum) then
-            local text = vim.api.nvim_buf_get_lines(buf, lnum, lnum + 1, false)[1]
-            if image and text and image.line_has_image_link(text, buf) then
-                -- handled by rendermark.image
-            elseif text and #text > 0 then
-                local indent = M.compute_indent(text)
-                local r = M.wrap_line(text, width, width - indent, indent,
-                    inline[lnum], inserts[lnum])
-                if r.first_end_byte then
-                    vim.api.nvim_buf_set_extmark(buf, ns, lnum, r.first_end_byte, {
-                        end_col = #text,
-                        conceal = '',
-                    })
-                    local indent_str = string.rep(' ', indent)
-                    -- Repeat the block quote bar on continuation rows.
-                    local has_quote = text:match('^%s*>') and vim.iter(ex_conceals[lnum] or {}):any(function(run)
-                        return run.hl == 'RendermarkQuote'
-                    end)
-                    local pre = has_quote and deco.prefix_chunks(text, indent)
-                    local vlines = {}
-                    for k = 1, #r.lines do
-                        local chunks = {}
-                        if pre then
-                            for _, c in ipairs(pre) do
-                                push_chunk(chunks, c[1], with_base(c[2]))
-                            end
-                        elseif indent > 0 then
-                            push_chunk(chunks, indent_str, with_base(nil))
-                        end
-                        slice_chunks(chunks, text, inline[lnum],
-                            r.spans[k][1], r.spans[k][2])
-                        if text:find('\t', 1, true) then
-                            local col = 0
-                            for _, chunk in ipairs(chunks) do
-                                local expanded, start = {}, 1
-                                for tab in chunk[1]:gmatch('()\t') do
-                                    local before = chunk[1]:sub(start, tab - 1)
-                                    col = col + vim.fn.strdisplaywidth(before, col)
-                                    local spaces = vim.fn.strdisplaywidth('\t', col)
-                                    expanded[#expanded + 1] = before .. string.rep(' ', spaces)
-                                    col, start = col + spaces, tab + 1
-                                end
-                                local tail = chunk[1]:sub(start)
-                                col = col + vim.fn.strdisplaywidth(tail, col)
-                                if start > 1 then chunk[1] = table.concat(expanded) .. tail end
-                            end
-                        end
-                        if #chunks == 0 then
-                            chunks[1] = { '' }
-                        end
-                        vlines[#vlines + 1] = chunks
-                    end
-                    vim.api.nvim_buf_set_extmark(buf, ns, lnum, 0, { virt_lines = vlines })
+-- Draw the table rows in view whose state changed. Returns whether any was drawn.
+local function draw_tables(win, buf, segs)
+    local last = rendered[win]
+    if #last.tables == 0 then return false end
+    local ctx, drawn = table_context(win), false
+    for _, seg in ipairs(segs) do
+        for row = seg[1], seg[2] - 1 do
+            local t = table_at(last, row)
+            if t then
+                local old = last.sigs[row]
+                local _, sig = table_row_state(buf, row, ctx, t.tall[row] or false)
+                if old == nil or old ~= sig then
+                    draw_table_row(last, buf, t, row, ctx)
+                    drawn = true
                 end
             end
         end
     end
+    return drawn
 end
 
-local function paint_deco(buf, segs, rule_width, cursor_row)
-    deco.clear(buf)
+-- Columns after which rows end by padding, or nil when 'linebreak' wraps them.
+-- 'linebreak' counts padding as part of a word, so a window uses one or the other.
+local function padding_width(win, buf, full)
+    local limit = config.max_width and config.max_width > 0 and config.max_width or math.huge
+    local pad = (limit < full or html.has_breaks(buf)) and math.min(limit, full - 1) or nil
+    if vim.wo[win].linebreak ~= (pad == nil) then vim.wo[win].linebreak = pad == nil end
+    return pad
+end
+
+local function paint_deco(view, segs, rule_width, cursor_row, pad_width)
+    deco.clear(view.buf, nil, nil, view.deco)
     for _, seg in ipairs(segs) do
-        deco.render_range(buf, seg[1], seg[2], rule_width, cursor_row)
+        deco.render_range(view.buf, seg[1], seg[2], rule_width, cursor_row, view.deco, pad_width)
     end
 end
 
 local function text_width(win, info)
-    local width = vim.api.nvim_win_get_width(win) - info.textoff - config.right_pad
+    local width = vim.api.nvim_win_get_width(win) - info.textoff
     if config.max_width and config.max_width > 0 then
         width = math.min(width, config.max_width)
     end
@@ -248,7 +328,7 @@ local function view_key(win, buf, info, images_active, tick)
     local m = deco.metrics()
     return table.concat({
         buf, tick or vim.api.nvim_buf_get_changedtick(buf), info.width, info.height,
-        info.textoff, info.topline, info.leftcol, tostring(vim.w[win].read_mode_active),
+        info.textoff, info.topline, tostring(vim.w[win].read_mode_active),
         tostring(images_active), m.heading, m.checkbox,
     }, ':')
 end
@@ -258,8 +338,7 @@ local own_ns
 local function foreign_sig(buf, segs)
     if not own_ns then
         own_ns = {}
-        for _, name in ipairs({ 'markdown_visual_wrap', 'rendermark_deco', 'rendermark_html',
-            'rendermark_html_state', 'rendermark_neopp_images' }) do
+        for _, name in ipairs({ 'rendermark_html_state', 'rendermark_neopp_images' }) do
             own_ns[vim.api.nvim_create_namespace(name)] = true
         end
     end
@@ -270,7 +349,7 @@ local function foreign_sig(buf, segs)
             { details = true })
         for _, m in ipairs(marks) do
             local d = m[4]
-            if not own_ns[d.ns_id] and not image_namespaces[d.ns_id] then
+            if not own_ns[d.ns_id] and not views.owned(d.ns_id) and not image_namespaces[d.ns_id] then
                 local text = {}
                 for _, ch in ipairs(d.virt_text or {}) do
                     text[#text + 1] = ch[1]
@@ -286,26 +365,57 @@ local function foreign_sig(buf, segs)
     return table.concat(parts, '|')
 end
 
-local function remember(win, buf, key, segs, cursor_row)
-    local covered = {}
-    for _, seg in ipairs(segs) do
-        for row = seg[1], seg[2] - 1 do covered[row] = true end
+-- Nvim keeps a line's virt_lines above the first line out of view until asked.
+local function show_first_border(win, info)
+    local last = rendered[win]
+    if info.topline ~= 1 or last.topline == 1 or html.passing() or not table_at(last, 0) then return end
+    vim.api.nvim_win_call(win, function()
+        if vim.fn.winsaveview().topfill == 0 then vim.fn.winrestview({ topfill = 1 }) end
+    end)
+end
+
+-- A cursor row whose virt_lines outgrow the window can't keep a scrolloff margin;
+-- nvim then snaps topline back and C-e/C-y stall on tall images.
+local function sync_scrolloff(win, buf, info, images_active)
+    if vim.w[win].read_mode_active or not saved_state[win] then return end
+    local want = saved_state[win].scrolloff
+    if images_active and want ~= 0 then
+        local image = require('nvim_config.rendermark.image')
+        for _, text in ipairs(vim.api.nvim_buf_get_lines(buf, math.max(0, info.topline - 2), info.botline + 1, false)) do
+            if image.line_has_image_link(text, buf) then want = 0; break end
+        end
     end
-    rendered[win] = {
-        buf = buf, key = key, foreign = foreign_sig(buf, segs),
-        tick = vim.api.nvim_buf_get_changedtick(buf),
-        cursor = cursor_row, covered = covered,
-    }
-    owner[buf] = win
-    typing[win] = nil
+    if vim.wo[win].scrolloff ~= want then vim.wo[win].scrolloff = want end
+end
+
+local function drop_window(win)
+    if rendered[win] then table_state.drop_window(win, rendered[win].buf) end
+    rendered[win] = nil
+    views.drop(win)
 end
 
 local function clear_render(buf)
-    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    table_rows[buf] = nil
-    deco.clear(buf)
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do drop_window(win) end
+    for _, name in ipairs(render_namespaces) do vim.api.nvim_buf_clear_namespace(buf, name, 0, -1) end
+    table_rows[buf], table_ticks[buf] = nil, nil
     html.clear(buf)
-    owner[buf] = nil
+end
+
+local schedule_refresh
+
+-- Other windows on the buffer that no longer match its text or namespaces.
+local function refresh_siblings(win, buf)
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    for _, other in ipairs(vim.fn.win_findbuf(buf)) do
+        if other ~= win and saved_state[other] and not diff.active(other) then
+            local last = rendered[other]
+            local _, changed = views.get(other)
+            if changed or last and last.tick ~= tick then
+                rendered[other] = nil
+                schedule_refresh(other)
+            end
+        end
+    end
 end
 
 function M.refresh(win, after_edit)
@@ -319,66 +429,71 @@ function M.refresh(win, after_edit)
     if not buffer_enabled(buf) then
         return
     end
+    if not vim.wo[win].wrap then vim.wo[win].wrap = true end
     local info = vim.fn.getwininfo(win)[1]
-    local width = text_width(win, info)
-    local narrow = width < config.min_text_width
-    if vim.wo[win].wrap ~= narrow then vim.wo[win].wrap = narrow end
     local images_active = require('nvim_config.rendermark.image').is_active()
-    if narrow or info.leftcol > 0 then
-        rendered[win] = nil
-        -- These extmarks are buffer-wide. Prefer a split that can display them.
-        for _, other in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
-            if other ~= win and vim.api.nvim_win_get_buf(other) == buf and not diff.active(other) then
-                local other_info = vim.fn.getwininfo(other)[1]
-                if other_info.leftcol == 0 and text_width(other, other_info) >= config.min_text_width then
-                    if owner[buf] ~= other or not rendered[other]
-                        or rendered[other].key ~= view_key(other, buf, other_info, images_active) then
-                        M.refresh(other)
-                    end
-                    return
-                end
-            end
-        end
-        clear_render(buf)
+    local width = text_width(win, info)
+    if width - config.right_pad < config.min_text_width then
+        drop_window(win)
+        if #vim.fn.win_findbuf(buf) == 1 then clear_render(buf) end
         return
     end
     if is_markdown_buffer(buf) then deco.visible_fences(buf, true) end
 
-    local last = rendered[win]
-    if after_edit and last and owner[buf] == win and not vim.w[win].read_mode_active then
+    local view, changed = views.get(win)
+    local last = not changed and rendered[win] or nil
+    if after_edit and last and not vim.w[win].read_mode_active then
         local tick = vim.api.nvim_buf_get_changedtick(buf)
         local cursor_row = vim.api.nvim_win_get_cursor(win)[1]
-        local images_active = require('nvim_config.rendermark.image').is_active()
-        if last.tick ~= tick and last.cursor == cursor_row
+        if last.tick ~= tick and last.cursor == cursor_row and not last.fills[cursor_row - 1]
             and last.key == view_key(win, buf, info, images_active, last.tick) then
             local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
-            if last.foreign == foreign_sig(buf, segs) and html.reuse_prose(buf, cursor_row - 1, last.tick, segs) then
+            if last.foreign == foreign_sig(buf, segs)
+                and html.reuse_prose(buf, cursor_row - 1, last.tick, segs, view.html) then
                 -- The current source row is already raw. The other rows are unchanged.
                 last.tick = tick
                 last.key = view_key(win, buf, info, images_active, tick)
                 typing[win] = nil
+                refresh_siblings(win, buf)
                 return
             end
         end
     end
 
-    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    table_rows[buf] = {}
-    deco.clear(buf)
-    info = vim.fn.getwininfo(win)[1]
+    vim.api.nvim_buf_clear_namespace(buf, view.wrap, 0, -1)
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    if table_ticks[buf] ~= tick then table_rows[buf], table_ticks[buf] = {}, tick end
+    table_state.drop_window(win, buf)
     -- read_mode wraps the cursor line too: -1 matches no line.
     local cursor_row = vim.w[win].read_mode_active and -1
         or vim.api.nvim_win_get_cursor(win)[1]
     -- Keep the line above topline decorated so Ctrl-Y scrolls one row at a time.
     local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
-    local rule_width = vim.api.nvim_win_get_width(win) - info.textoff
-    html.refresh(buf, cursor_row - 1, segs, rule_width)
+    local full = vim.api.nvim_win_get_width(win) - info.textoff
+    html.refresh(buf, cursor_row - 1, segs, full, view.html)
     -- Decorations first: collect_deco snapshots them for line widths.
-    paint_deco(buf, segs, rule_width, cursor_row)
+    local pad_width = padding_width(win, buf, full)
+    paint_deco(view, segs, full, cursor_row, pad_width)
+    local covered = {}
     for _, seg in ipairs(segs) do
-        render_range(win, buf, seg[1], seg[2], width, cursor_row, images_active)
+        for row = seg[1], seg[2] - 1 do covered[row] = true end
     end
-    remember(win, buf, view_key(win, buf, info, images_active), segs, cursor_row)
+    local render = {
+        buf = buf, key = view_key(win, buf, info, images_active), foreign = foreign_sig(buf, segs),
+        tick = tick, cursor = cursor_row, covered = covered,
+        tables = {}, sigs = {}, fills = {}, unpadded = {}, pad_width = pad_width, topline = last and last.topline,
+    }
+    rendered[win] = render
+    typing[win] = nil
+    for _, seg in ipairs(segs) do
+        render_range(win, view, render, seg[1], seg[2], full, cursor_row, images_active)
+    end
+    draw_tables(win, buf, segs)
+    show_first_border(win, info)
+    render.topline = info.topline
+    sync_concealcursor(win)
+    sync_scrolloff(win, buf, info, images_active)
+    refresh_siblings(win, buf)
     win_settled[win] = true
     if images_active then require('nvim_config.rendermark.image').schedule_image_sync() end
 end
@@ -409,9 +524,11 @@ local function refresh_cursor(win)
     end
     local buf = vim.api.nvim_win_get_buf(win)
     local last = rendered[win]
-    if not last or last.buf ~= buf or owner[buf] ~= win or not buffer_enabled(buf) then
+    if not last or last.buf ~= buf or not buffer_enabled(buf) then
         return M.refresh(win)
     end
+    local view, changed = views.get(win)
+    if changed then return M.refresh(win) end
     if is_markdown_buffer(buf) then deco.visible_fences(buf, true) end
     local cursor_row = vim.w[win].read_mode_active and -1
         or vim.api.nvim_win_get_cursor(win)[1]
@@ -448,16 +565,15 @@ local function refresh_cursor(win)
     -- A height change on the last render can pull undecorated rows into view.
     for _, seg in ipairs(segs) do
         for row = seg[1], seg[2] - 1 do
-            if not last.covered[row] then rows[#rows + 1] = { row, row + 1 } end
+            if not last.covered[row] then
+                local t = table_at(last, row)
+                -- An opened fold: its table and images were laid out without it.
+                if images_active or t and t.folded[row] then return M.refresh(win) end
+                rows[#rows + 1] = { row, row + 1 }
+            end
         end
     end
-    if #rows == 0 then
-        return
-    end
     local ranges = {}
-    for _, r in ipairs(rows) do
-        r[1], r[2] = table_state.widen(buf, r[1], r[2])
-    end
     table.sort(rows, function(a, b) return a[1] < b[1] end)
     for _, r in ipairs(rows) do
         local prev = ranges[#ranges]
@@ -469,19 +585,24 @@ local function refresh_cursor(win)
     end
 
     local before = images_active and layout_sig(buf, ranges)
-    local rule_width = vim.api.nvim_win_get_width(win) - info.textoff
-    html.refresh(buf, cursor_row - 1, segs, rule_width)
+    local full = vim.api.nvim_win_get_width(win) - info.textoff
+    if #ranges > 0 then html.refresh(buf, cursor_row - 1, segs, full, view.html) end
     for _, r in ipairs(ranges) do
-        vim.api.nvim_buf_clear_namespace(buf, ns, r[1], r[2])
-        deco.clear(buf, r[1], r[2])
-        deco.render_range(buf, r[1], r[2], rule_width, cursor_row)
+        for row = r[1], r[2] - 1 do
+            -- Table rows are redrawn below, when their state changed.
+            if not table_at(last, row) then vim.api.nvim_buf_clear_namespace(buf, view.wrap, row, row + 1) end
+        end
+        deco.clear(buf, r[1], r[2], view.deco)
+        deco.render_range(buf, r[1], r[2], full, cursor_row, view.deco, last.pad_width)
     end
-    local width = text_width(win, info)
     for _, r in ipairs(ranges) do
-        render_range(win, buf, r[1], r[2], width, cursor_row, images_active)
+        render_range(win, view, last, r[1], r[2], full, cursor_row, images_active)
         for row = r[1], r[2] - 1 do last.covered[row] = true end
     end
     last.cursor = cursor_row
+    local drawn = draw_tables(win, buf, segs)
+    sync_concealcursor(win)
+    if #ranges == 0 and not drawn then return end
     win_settled[win] = true
     if images_active and layout_sig(buf, ranges) ~= before then
         require('nvim_config.rendermark.image').schedule_image_sync()
@@ -489,7 +610,7 @@ local function refresh_cursor(win)
 end
 
 local pending = {} -- win -> 'full' | 'edit' | 'cursor'
-local function schedule_refresh(win, cursor_only, after_edit)
+function schedule_refresh(win, cursor_only, after_edit)
     if not win or win == 0 then
         win = vim.api.nvim_get_current_win()
     end
@@ -539,19 +660,14 @@ local function repaint_deco_now(win, buf, rows)
     if not info then
         return
     end
-    -- Same leftcol bail as M.refresh.
-    local leftcol = vim.api.nvim_win_call(win, function()
-        return vim.fn.winsaveview().leftcol
-    end)
-    if leftcol > 0 then
-        return
-    end
     local cursor_row = vim.w[win].read_mode_active and -1
         or vim.api.nvim_win_get_cursor(win)[1]
     local rule_width = vim.api.nvim_win_get_width(win) - info.textoff
+    local view = views.get(win)
     for _, row in ipairs(rows) do
-        deco.clear(buf, row - 1, row)
-        deco.render_range(buf, row - 1, row, rule_width, cursor_row)
+        deco.clear(buf, row - 1, row, view.deco)
+        deco.render_range(buf, row - 1, row, rule_width, cursor_row, view.deco,
+            rendered[win] and rendered[win].pad_width)
     end
 end
 
@@ -561,6 +677,34 @@ local function build_statuscolumn(pad)
     return '%s%=' .. num .. string.rep(' ', pad)
 end
 
+-- Mouse targets that are not source text: a details marker, and wrapped rows of a
+-- table cell. Everything else is placed by the native click before the release.
+local function on_click()
+    local mouse = vim.fn.getmousepos()
+    local win = mouse.winid
+    if not rendered[win] or mouse.line == 0 or html.click(mouse) then return end
+    local row = mouse.line - 1
+    local t = table_at(rendered[win], row)
+    local block = t and t.hits[row]
+    if not block or win ~= vim.api.nvim_get_current_win() then return end
+    local screen_row = mouse.screenrow - vim.fn.screenpos(win, mouse.line, 1).row + 1
+    local info = vim.fn.getwininfo(win)[1]
+    local byte = screen_row > 1
+        and table_render.byte_at(block, screen_row, mouse.screencol - info.wincol - info.textoff)
+    if byte then vim.api.nvim_win_set_cursor(win, { mouse.line, byte }) end
+end
+
+local function map_mouse(buf)
+    vim.keymap.set('n', '<LeftRelease>', on_click, { buffer = buf, desc = 'Toggle details or enter a table cell' })
+    -- The second press of a double click must not select the marker just toggled.
+    vim.keymap.set('n', '<2-LeftMouse>', function()
+        return html.on_marker(vim.fn.getmousepos()) and '' or '<2-LeftMouse>'
+    end, { buffer = buf, expr = true, desc = 'Select a word' })
+end
+
+local saved_options = { 'wrap', 'linebreak', 'showbreak', 'smoothscroll', 'breakindent', 'breakindentopt',
+    'statuscolumn', 'conceallevel', 'concealcursor', 'scrolloff' }
+
 function M.apply(win)
     win = win or 0
     local w = win == 0 and vim.api.nvim_get_current_win() or win
@@ -568,24 +712,24 @@ function M.apply(win)
     local buf = vim.api.nvim_win_get_buf(w)
 
     if saved_state[w] == nil then
-        saved_state[w] = {
-            buf = buf,
-            wrap = vim.wo[w].wrap,
-            linebreak = vim.wo[w].linebreak,
-            breakindent = vim.wo[w].breakindent,
-            statuscolumn = vim.wo[w].statuscolumn,
-            conceallevel = vim.wo[w].conceallevel,
-            scrolloff = vim.wo[w].scrolloff,
-        }
+        -- A split copies the options this module set in its source window.
+        local source = saved_state[vim.fn.win_getid(vim.fn.winnr('#'))]
+        local inherited = source and source.buf == buf and vim.wo[w].breakindentopt == 'list:-1'
+        saved_state[w] = { buf = buf }
+        for _, name in ipairs(saved_options) do
+            if inherited then saved_state[w][name] = source[name] else saved_state[w][name] = vim.wo[w][name] end
+        end
     end
 
     vim.b[buf].markdown_visual_wrap = true
-    vim.wo[w].wrap = text_width(w, vim.fn.getwininfo(w)[1]) < config.min_text_width
-    vim.wo[w].linebreak = false
-    vim.wo[w].breakindent = false
-    -- A cursor row whose virt_lines outgrow the window can't keep a scrolloff
-    -- margin; nvim then snaps topline back and C-e/C-y stall on tall images.
-    vim.wo[w].scrolloff = 0
+    vim.wo[w].wrap = true
+    vim.wo[w].showbreak = 'NONE'
+    vim.wo[w].smoothscroll = true
+    vim.wo[w].breakindent = true
+    vim.wo[w].breakindentopt = 'list:-1' -- hang under the 'formatlistpat' match
+    list_patterns[buf] = list_patterns[buf] or vim.bo[buf].formatlistpat
+    vim.bo[buf].formatlistpat = deco.list_pattern()
+    if is_markdown_buffer(buf) then map_mouse(buf) end
     if config.left_pad > 0 then
         vim.wo[w].statuscolumn = build_statuscolumn(config.left_pad)
     end
@@ -602,15 +746,10 @@ function M.apply(win)
 end
 
 local function restore_window(w)
-    rendered[w] = nil
+    drop_window(w)
     local saved = saved_state[w]
     if saved then
-        vim.wo[w].wrap = saved.wrap
-        vim.wo[w].linebreak = saved.linebreak
-        vim.wo[w].breakindent = saved.breakindent
-        vim.wo[w].statuscolumn = saved.statuscolumn
-        vim.wo[w].conceallevel = saved.conceallevel
-        vim.wo[w].scrolloff = saved.scrolloff
+        for _, name in ipairs(saved_options) do vim.wo[w][name] = saved[name] end
         saved_state[w] = nil
     end
 end
@@ -619,6 +758,9 @@ local function disable_buffer(buf)
     clear_render(buf)
     vim.b[buf].markdown_visual_wrap = false
     deco.visible_fences(buf, false)
+    -- A filetype change has already reset the option.
+    if vim.bo[buf].formatlistpat == deco.list_pattern() then vim.bo[buf].formatlistpat = list_patterns[buf] end
+    list_patterns[buf] = nil
     for _, w in ipairs(vim.fn.win_findbuf(buf)) do
         restore_window(w)
     end
@@ -646,11 +788,8 @@ local function apply_window(win)
         if not diff_options[win] then
             restore_window(win)
             diff_options[win] = { wrap = vim.wo[win].wrap, conceallevel = vim.wo[win].conceallevel }
-            if owner[buf] == win then
-                clear_render(buf)
-                for _, other in ipairs(vim.fn.win_findbuf(buf)) do
-                    if not diff.active(other) then schedule_refresh(other) end
-                end
+            for _, other in ipairs(vim.fn.win_findbuf(buf)) do
+                if not diff.active(other) then schedule_refresh(other) end
             end
         end
         if vim.wo[win].wrap then vim.wo[win].wrap = false end
@@ -737,12 +876,15 @@ function M.setup(opts)
             if data and vim.api.nvim_win_is_valid(data.win)
                 and vim.api.nvim_win_get_buf(data.win) == data.buf then
                 M.refresh(data.win)
+                for _, other in ipairs(vim.fn.win_findbuf(data.buf)) do
+                    if other ~= data.win and rendered[other] then schedule_refresh(other) end
+                end
             end
         end,
     })
     vim.api.nvim_create_autocmd('BufWipeout', {
         group = group,
-        callback = function(a) table_rows[a.buf] = nil end,
+        callback = function(a) table_rows[a.buf], table_ticks[a.buf], list_patterns[a.buf] = nil, nil, nil end,
     })
 
     vim.api.nvim_create_user_command('MarkdownWrapToggle', function()
@@ -775,10 +917,8 @@ function M.setup(opts)
             elseif diff.active(win) then
                 if vim.wo[win].wrap then vim.wo[win].wrap = false end
                 if vim.wo[win].conceallevel ~= 0 then vim.wo[win].conceallevel = 0 end
-            elseif a.match == 'wrap' and buffer_enabled(vim.api.nvim_get_current_buf()) and vim.wo.wrap
-                and text_width(win, vim.fn.getwininfo(win)[1]) >= config.min_text_width then
-                -- Continuation rows already wrap the text.
-                vim.wo.wrap = false
+            elseif a.match == 'wrap' and saved_state[win] and not vim.wo.wrap then
+                vim.wo.wrap = true -- the layout relies on it
                 schedule_refresh(win)
             end
         end,
@@ -805,7 +945,16 @@ function M.setup(opts)
         group = group,
         callback = function(a)
             diff_options[tonumber(a.match)] = nil
-            vim.schedule(sync_diff)
+            vim.schedule(function()
+                sync_diff()
+                -- A buffer left with one window goes back to the shared namespaces.
+                for win in pairs(saved_state) do
+                    if vim.api.nvim_win_is_valid(win) and not diff.active(win) then
+                        local _, changed = views.get(win)
+                        if changed then schedule_refresh(win) end
+                    end
+                end
+            end)
         end,
     })
 
@@ -832,14 +981,18 @@ function M.setup(opts)
                     return
                 end
                 local seen = win_seen[win]
-                win_seen[win] = { top, bot }
+                local search = vim.v.hlsearch .. vim.fn.getreg('/')
+                if seen and seen[3] ~= search and rendered[win] and #rendered[win].tables > 0 then
+                    schedule_refresh(win, true)
+                end
+                win_seen[win] = { top, bot, search }
                 -- Only record the first draw after a refresh, or they re-trigger.
                 if win_settled[win] then
                     win_settled[win] = nil
                     return
                 end
                 if seen and seen[1] == top and seen[2] ~= bot then
-                    schedule_refresh(win)
+                    schedule_refresh(win, true)
                 end
             end,
         })
@@ -850,7 +1003,8 @@ function M.setup(opts)
             local win = tonumber(a.match)
             win_seen[win], win_settled[win] = nil, nil
             last_cursor_row[win] = nil
-            rendered[win], typing[win] = nil, nil
+            drop_window(win)
+            typing[win] = nil
             saved_state[win] = nil
         end,
     })
@@ -859,7 +1013,7 @@ function M.setup(opts)
         'WinScrolled', 'WinResized', 'VimResized',
         'TextChanged', 'TextChangedI',
         'CursorMoved', 'CursorMovedI',
-        'InsertEnter', 'InsertLeave',
+        'InsertEnter', 'InsertLeave', 'ModeChanged',
     }, {
         group = group,
         callback = function(a)
@@ -887,13 +1041,31 @@ function M.setup(opts)
                     and (looks_like_fence(buf, row) or (prev and looks_like_fence(buf, prev))) then
                     repaint_deco_now(win, buf, { row, prev })
                 end
+                sync_concealcursor(win)
+                local last = rendered[win]
+                if last and prev ~= row and (last.fills[row - 1] or prev and last.fills[prev - 1]) then
+                    refresh_cursor(win) -- the padding differs under the cursor
+                end
                 schedule_refresh(win, true)
+            elseif a.event == 'ModeChanged' then
+                if a.match:find('[vV\22]') then schedule_refresh(win, true) end
             elseif a.event == 'InsertEnter' then
-                -- The cursor row is already drawn raw in Normal mode; refresh_cursor
-                -- falls back to a full render when anything else changed.
+                -- A table row turns into its source; other cursor rows already are.
+                if rendered[win] and table_at(rendered[win], vim.api.nvim_win_get_cursor(win)[1] - 1) then
+                    refresh_cursor(win)
+                end
                 schedule_refresh(win, true)
             elseif a.event == 'TextChangedI' and rendered[win]
                 and rendered[win].cursor == vim.api.nvim_win_get_cursor(win)[1] then
+                local last, row = rendered[win], vim.api.nvim_win_get_cursor(win)[1]
+                if last.pad_width and not last.unpadded[row - 1] then
+                    -- Stale padding would tear the row being typed.
+                    local info = vim.fn.getwininfo(win)[1]
+                    local view = views.get(win)
+                    local text = vim.api.nvim_get_current_line()
+                    vim.api.nvim_buf_clear_namespace(buf, view.wrap, row - 1, row)
+                    pad_row(view, last, row - 1, text, info.width - info.textoff, nil, nil, html.line_breaks(text))
+                end
                 schedule_typing_refresh(win)
             else
                 local edited = a.event == 'TextChanged' or a.event == 'TextChangedI' or a.event == 'InsertLeave'

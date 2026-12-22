@@ -1,4 +1,6 @@
-local M = { rows = {} }
+-- rows: buf -> row -> images of the last drawn window.
+-- windows: win -> row -> byte column -> image layout, since column widths differ.
+local M = { rows = {}, windows = {} }
 local table_enabled = true
 
 function M.set_enabled(enabled)
@@ -8,6 +10,31 @@ end
 function M.table_row(buf, row)
     local rows = M.rows[buf]
     return rows and rows[row]
+end
+
+function M.window(win)
+    M.windows[win] = M.windows[win] or {}
+    return M.windows[win]
+end
+
+-- Forget what `win` drew, except rows another window still draws.
+function M.drop_window(win, buf)
+    local drawn = M.windows[win]
+    M.windows[win] = nil
+    for row in pairs(M.rows[buf] and drawn or {}) do
+        local shared = false
+        for _, other in ipairs(vim.fn.win_findbuf(buf)) do
+            shared = shared or M.windows[other] and M.windows[other][row] ~= nil
+        end
+        if not shared then M.rows[buf][row] = nil end
+    end
+end
+
+-- Layout of a table image in `win`; nil where that window does not draw it.
+function M.image_layout(win, image)
+    local rows = M.windows[win]
+    if not rows then return image.table_layout end
+    return rows[image.row] and rows[image.row][image.byte_col or image.col]
 end
 
 local function buffer_enabled(buf)
@@ -79,29 +106,6 @@ function M.table_source_rows(buf, first, last)
         end
     end
     return rows
-end
-
--- Rows [first, last) widened to whole pipe tables, which render_table draws at once.
-function M.widen(buf, first, last)
-    local tq = table_enabled and get_table_query() or nil
-    local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
-    if not tq or not ok or not parser then
-        return first, last
-    end
-    -- The text is unchanged since the last full render parsed it.
-    local tree = parser:trees()[1]
-    if not tree then
-        return first, last
-    end
-    repeat
-        local grown = false
-        for _, bounds in ipairs(M.find_tables(buf, tree:root(), first, last)) do
-            local r1, r2 = bounds[1], bounds[2]
-            if r1 < first then first, grown = r1, true end
-            if r2 + 1 > last then last, grown = r2 + 1, true end
-        end
-    until not grown
-    return first, last
 end
 
 -- Row heights and table image placement, which image positions depend on.

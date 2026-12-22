@@ -10,10 +10,6 @@ local wrap_indices = wrap_text.wrap_indices
 local char_items = wrap_text.char_items
 local push_chunk = wrap_text.push_chunk
 
-local function hl_chunk(text, hl)
-    return hl and { text, hl } or { text }
-end
-
 -- Split a table row into trimmed cells, unescaping "\|". Each char keeps its
 -- source byte offset: { text, chars = { { c, b }, ... } }.
 local function split_cells_pos(line)
@@ -145,7 +141,9 @@ function M.compute_table_layout(rows, avail, cap, min)
 
     local budget = avail - (3 * N + 1) -- 2 padding/col + (N+1) vertical bars
     if budget < N * min then
-        budget = N * min
+        -- Too narrow for the floor: shrink further, since a row must not wrap.
+        min = math.max(1, math.floor(budget / N))
+        budget = math.max(budget, N)
     end
 
     local widths = {}
@@ -197,12 +195,17 @@ function M.compute_table_layout(rows, avail, cap, min)
     return widths
 end
 
--- Map a cell's chars through inline runs into display items { c, w, hl, sp },
--- dropping concealed chars.
+-- Map a cell's chars through inline runs into display items { c, w, hl, sp, b },
+-- dropping concealed chars. `real` items show their source char unchanged.
+local plain_items = setmetatable({}, { __mode = 'k' }) -- chars -> items without inline markup
 local function styled_cell(chars, runs, breaks)
+    local plain = not runs and not breaks
+    if plain and plain_items[chars] then return plain_items[chars] end
     local items = {}
-    local function add(c, hl)
-        items[#items + 1] = { c = c, w = dw(c), hl = hl, sp = c:match('%s') ~= nil }
+    local function add(c, hl, b, replaced)
+        local tab = c == '\t' -- a tab stop means nothing inside a cell
+        items[#items + 1] = { c = tab and ' ' or c, w = tab and 1 or dw(c), hl = hl,
+            sp = c:match('%s') ~= nil, b = b, real = not tab and not replaced }
     end
     if not runs then
         for _, ch in ipairs(chars) do
@@ -212,11 +215,12 @@ local function styled_cell(chars, runs, breaks)
             if ch.image then
                 items[#items + 1] = ch.image
             elseif ch.error then
-                add(ch.c, 'WarningMsg')
+                add(ch.c, 'WarningMsg', ch.b, true)
             else
-                add(ch.c, nil)
+                add(ch.c, nil, ch.b)
             end
         end
+        if plain then plain_items[chars] = items end
         return items
     end
     local ri = 1
@@ -232,17 +236,17 @@ local function styled_cell(chars, runs, breaks)
         if ch.image then
             items[#items + 1] = ch.image
         elseif ch.error then
-            add(ch.c, 'WarningMsg')
+            add(ch.c, 'WarningMsg', ch.b, true)
         elseif not (r and ch.b >= r.s) then
-            add(ch.c, nil)
+            add(ch.c, nil, ch.b)
         elseif r.conceal == '' then
         elseif r.conceal then
             if not emitted[r.conceal_anchor] then
                 emitted[r.conceal_anchor] = true
-                add(r.conceal, r.hl)
+                add(r.conceal, r.hl, ch.b, true)
             end
         else
-            add(ch.c, r.hl)
+            add(ch.c, r.hl, ch.b)
         end
     end
     return items
@@ -289,9 +293,15 @@ local function table_border(left, mid, right, widths)
     return left .. table.concat(parts, mid) .. right
 end
 
--- Render a pipe table as a boxed grid: source rows are overlaid, borders and
--- continuations are virt_lines. The cursor row stays raw.
-function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config, ns, starts, folded)
+-- Lay out a pipe table as a boxed grid. Returns { first, last, draw }, or nil when
+-- the grid cannot fit; draw(lnum0, state) paints one source row. Its first screen
+-- row is the source text itself, with markers concealed and borders and padding
+-- inserted, so the cursor, search, selection and mouse work natively. Borders and
+-- wrapped cell rows are virt_lines. `state`:
+--   raw       - show the source (insert mode)
+--   cursor    - cursor byte, marked when it is in a wrapped cell row
+--   highlight - function(byte) -> extra highlight for wrapped cell rows
+function M.layout_table(buf, t_start, t_end, avail, inline, config, ns, starts, folded, layouts)
     folded = folded or {}
     local lines = vim.api.nvim_buf_get_lines(buf, t_start, t_end + 1, false)
     if #lines < 2 then
@@ -308,12 +318,9 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
     local max_rows = tonumber(vim.g.neopp_image_max_height_rows) or 30
     local zoom = tonumber(vim.g.neopp_font_zoom_scale) or 1
     local active = image.is_active()
-    for row = t_start, t_end do
-        table_rows[buf][row] = {}
-    end
 
     local function image_chars(cell, row)
-        if not active then return cell.chars end
+        if not active or not cell.text:find('[!<]') then return cell.chars end
         local images = {}
         image.scan_markdown_image_text(buf, row, cell.text, images)
         local chars, offset, index = {}, 0, 1
@@ -397,7 +404,9 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
     local widths = M.compute_table_layout(all_rows, avail,
         config.table_max_col_width, config.table_min_col_width)
     local N = #widths
-    if N == 0 then
+    local grid = N + 1
+    for c = 1, N do grid = grid + widths[c] + 2 end
+    if N == 0 or grid > avail then
         return
     end
     for c = 1, N do
@@ -408,7 +417,9 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
     local sep = table_border('├', '┼', '┤', widths)
     local bot = table_border('└', '┴', '┘', widths)
 
+    -- Screen rows of one source row, each a list of pieces { text, hl, b, real, w }.
     local function row_block(cells, lnum0)
+        local images = {}
         local cols, height = {}, 1
         for c = 1, N do
             local items = cells[c] or {}
@@ -439,8 +450,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
         end
         local out = {}
         for k = 1, height do
-            local chunks = {}
-            push_chunk(chunks, '│', 'RendermarkTableBorder')
+            local pieces = { { '│', 'RendermarkTableBorder' } }
             for c = 1, N do
                 local row = cols[c][k] or {}
                 local used = 0
@@ -455,7 +465,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
                     lpad = math.floor(extra / 2)
                     rpad = extra - lpad
                 end
-                push_chunk(chunks, string.rep(' ', lpad + 1), config.hl)
+                pieces[#pieces + 1] = { string.rep(' ', lpad + 1), config.hl }
                 local col = prefix_width + 2 + lpad
                 for prev = 1, c - 1 do col = col + widths[prev] + 3 end
                 for _, it in ipairs(row) do
@@ -463,31 +473,61 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
                         local img = vim.deepcopy(it.image)
                         img.table_layout = { row = k - 1, col = col,
                             width = it.display_w, height = it.display_h }
-                        table_rows[buf][lnum0][#table_rows[buf][lnum0] + 1] = img
+                        images[#images + 1] = img
                         local label = image._stub_active and ('[img: ' .. vim.fn.fnamemodify(img.path, ':t') .. ']') or ''
                         label = vim.fn.strcharpart(label, 0, it.w)
-                        push_chunk(chunks, label .. string.rep(' ', math.max(0, it.w - dw(label))), config.hl)
+                        pieces[#pieces + 1] = { label .. string.rep(' ', math.max(0, it.w - dw(label))), config.hl }
                     else
-                        push_chunk(chunks, it.c, wrap_text.with_base(config.hl, it.hl))
+                        pieces[#pieces + 1] = { it.c, wrap_text.with_base(config.hl, it.hl),
+                            b = it.b, real = it.real, col = col, w = it.w, cell = c }
                     end
                     col = col + it.w
                 end
-                push_chunk(chunks, string.rep(' ', rpad + 1), config.hl)
-                push_chunk(chunks, '│', 'RendermarkTableBorder')
+                pieces[#pieces + 1] = { string.rep(' ', rpad + 1), config.hl }
+                pieces[#pieces + 1] = { '│', 'RendermarkTableBorder' }
             end
-            out[k] = chunks
+            out[k] = pieces
         end
-        return out
+        return out, images
     end
 
-    local function overlay(lnum0, chunks)
+    local function set(lnum0, col, opts)
+        vim.api.nvim_buf_set_extmark(buf, ns, lnum0, col, opts)
+    end
+    -- Show `pieces` in place of the source: conceal what is not a real piece and
+    -- insert the rest as inline text.
+    local function inplace(lnum0, pieces)
         local raw = lines[lnum0 - t_start + 1] or ''
-        local start = starts[lnum0] or 0
-        if #raw > start then
-            vim.api.nvim_buf_set_extmark(buf, ns, lnum0, start, { end_col = #raw, conceal = '' })
+        local at, pending = starts[lnum0] or 0, {}
+        local function flush(b)
+            if b > at then set(lnum0, at, { end_col = b, conceal = '' }) end
+            if #pending > 0 then
+                set(lnum0, b, { virt_text = pending, virt_text_pos = 'inline', hl_mode = 'combine' })
+                pending = {}
+            end
         end
-        vim.api.nvim_buf_set_extmark(buf, ns, lnum0, start,
-            { virt_text = chunks, virt_text_pos = 'overlay' })
+        for _, piece in ipairs(pieces) do
+            if piece.real then
+                if piece.b > at or #pending > 0 then flush(piece.b) end
+                at = piece.b + #piece[1]
+            else
+                push_chunk(pending, piece[1], piece[2])
+            end
+        end
+        flush(#raw)
+    end
+    local function chunks_of(pieces, highlight)
+        local chunks = {}
+        for _, piece in ipairs(pieces) do
+            local extra = piece.b and highlight and highlight(piece.b)
+            local hl = piece[2]
+            if extra then
+                hl = type(hl) == 'table' and vim.list_extend({}, hl) or { hl }
+                hl[#hl + 1] = extra
+            end
+            push_chunk(chunks, piece[1], hl)
+        end
+        return chunks
     end
     local function vlines(lnum0, rows, above)
         if #rows == 0 then
@@ -499,47 +539,58 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
                 rows[i] = vim.list_extend(vim.deepcopy(lead), row)
             end
         end
-        vim.api.nvim_buf_set_extmark(buf, ns, lnum0, 0,
-            { virt_lines = rows, virt_lines_above = above or nil })
+        set(lnum0, 0, { virt_lines = rows, virt_lines_above = above or nil })
+    end
+    local function border(text)
+        return { { text, 'RendermarkTableBorder' } }
     end
 
-    -- Header: top border above, content overlaid, continuations below.
-    if not folded[t_start] then
-        vlines(t_start, { { hl_chunk(top, 'RendermarkTableBorder') } }, true)
-    end
-    if not folded[t_start] and t_start + 1 ~= cursor_lnum then
-        local block = row_block(header, t_start)
-        overlay(t_start, block[1])
-        local cont = {}
-        for k = 2, #block do
-            cont[#cont + 1] = block[k]
+    local grid_table = { first = t_start, last = t_end, folded = folded, hits = {}, tall = {} }
+    function grid_table.draw(lnum0, state)
+        vim.api.nvim_buf_clear_namespace(buf, ns, lnum0, lnum0 + 1)
+        table_rows[buf][lnum0], layouts[lnum0] = {}, {}
+        grid_table.hits[lnum0], grid_table.tall[lnum0] = nil, nil
+        if folded[lnum0] then return end
+        if lnum0 == t_start then vlines(lnum0, { border(top) }, true) end
+        if lnum0 == t_start + 1 then
+            if not state.raw then inplace(lnum0, border(#data > 0 and sep or bot)) end
+            return
         end
-        vlines(t_start, cont, false)
-    end
+        local below = {}
+        if lnum0 > t_start then below[1] = border(lnum0 == t_end and bot or sep) end
+        if state.raw then return vlines(lnum0, below) end
 
-    -- Delimiter row: separator, or bottom border if there is no data.
-    local d_lnum = t_start + 1
-    if not folded[d_lnum] and d_lnum + 1 ~= cursor_lnum then
-        overlay(d_lnum, { hl_chunk(#data > 0 and sep or bot, 'RendermarkTableBorder') })
-    end
-
-    -- Data rows, each followed by a separator (bottom border for the last).
-    for i, cells in ipairs(data) do
-        local lnum0 = t_start + 1 + i
-        local below = (i == #data) and bot or sep
-        if not folded[lnum0] and lnum0 + 1 ~= cursor_lnum then
-            local block = row_block(cells, lnum0)
-            overlay(lnum0, block[1])
-            local rest = {}
-            for k = 2, #block do
-                rest[#rest + 1] = block[k]
+        local block, images = row_block(lnum0 == t_start and header or data[lnum0 - t_start - 1], lnum0)
+        table_rows[buf][lnum0] = images
+        for _, img in ipairs(images) do layouts[lnum0][img.byte_col] = img.table_layout end
+        inplace(lnum0, block[1])
+        local cursor
+        for k = 2, state.cursor and #block or 0 do
+            for _, piece in ipairs(block[k]) do
+                if piece.b and piece.b <= state.cursor and state.cursor < piece.b + #piece[1] then
+                    cursor = piece.b
+                end
             end
-            rest[#rest + 1] = { hl_chunk(below, 'RendermarkTableBorder') }
-            vlines(lnum0, rest, false)
-        elseif not folded[lnum0] then
-            vlines(lnum0, { { hl_chunk(below, 'RendermarkTableBorder') } }, false)
         end
+        local rows = {}
+        for k = 2, #block do
+            rows[#rows + 1] = chunks_of(block[k], function(b)
+                return b == cursor and 'Cursor' or state.highlight and state.highlight(b)
+            end)
+        end
+        vlines(lnum0, vim.list_extend(rows, below))
+        grid_table.hits[lnum0], grid_table.tall[lnum0] = block, #block > 1
     end
+    return grid_table
+end
+
+-- Source byte shown at display column `col` of screen row `k` of a drawn row.
+function M.byte_at(block, k, col)
+    local best
+    for _, piece in ipairs(block[k] or {}) do
+        if piece.b and (not best or piece.col <= col) then best = piece end
+    end
+    return best and best.b
 end
 
 return M

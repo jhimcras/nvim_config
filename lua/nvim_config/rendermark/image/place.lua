@@ -1,6 +1,7 @@
 local Module = {}
 
 local diff = require('nvim_config.rendermark.diff')
+local table_state = require('nvim_config.rendermark.table_state')
 local stable_hash = require('nvim_config.rendermark.image.hash').stable_hash
 
 function Module.new(M, state)
@@ -183,7 +184,8 @@ function Module.new(M, state)
         local anchor = sp.row > 0 and (sp.row - 1)
           or M.offscreen_anchor_grid_row(info.win, info.w, image.row)
         if anchor then
-          local w, layout = info.w, image.table_layout
+          local w, layout = info.w, table_state.image_layout(info.win, image)
+          if not layout then goto continue_image end
           local grid_row = anchor + layout.row
           local grid_col = w.wincol - 1 + w.textoff + layout.col
           payload[#payload + 1] = {

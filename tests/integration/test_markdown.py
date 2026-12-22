@@ -44,11 +44,12 @@ class Markdown(TmuxCase):
         self.assertEqual([True, True, True],
                          self.lua('return {vim.wo.wrap, vim.wo.linebreak, vim.wo.breakindent}'))
 
-    def test_wrap_preserves_the_other_split_when_scrolled_horizontally(self):
+    def test_wrap_preserves_the_other_split_when_moving_to_the_line_end(self):
         self.open_wrap_table()
         self.command('rightbelow vsplit')
         self.keys('$')
-        self.wait_lua('return vim.fn.winsaveview().leftcol > 0', True)
+        self.wait_lua('return vim.fn.col(".") > 400', True)
+        self.assertEqual(0, self.lua('return vim.fn.winsaveview().leftcol'))
         left = '\n'.join(line[:55] for line in self.screen().splitlines())
         self.assertIn('│ H1', left)
         self.assertIn('├', left)
@@ -116,11 +117,11 @@ class Markdown(TmuxCase):
         self.wait_screen('beta')
         self.assertEqual('X', self.lua('return vim.fn.getline(4)'))
 
-    def test_long_code_line_shows_truncation(self):
+    def test_long_code_line_wraps_to_its_end(self):
         self.file('code.md', '```lua\n' + 'x' * 180 + 'END\n```\n\nafter\n')
         self.command('edit code.md')
         self.keys('G')
-        self.wait_screen('xxx…')
+        self.wait_screen('END')
 
     def test_long_details_title_wraps_to_continuation_rows(self):
         self.file('details.md', 'top\n\n<details>\n<summary>' + 'long ' * 40
@@ -330,7 +331,7 @@ class Markdown(TmuxCase):
         self.wait_lua("return vim.fn.line('.')", 9)
         self.keys("Space", "r")
         self.wait_lua("return vim.w.read_mode_active == true", True)
-        # Virtual lines show table borders and wrapped text; the source stays intact.
+        # Virtual lines show table borders; the source stays intact.
         rendered = self.lua("local lines={}; for _, ns in pairs(vim.api.nvim_get_namespaces()) do "
                             "for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, "
                             "{details=true, type='virt_lines'})) do "
@@ -338,8 +339,8 @@ class Markdown(TmuxCase):
                             "local s=''; for _, chunk in ipairs(row) do s=s..chunk[1] end; "
                             "lines[#lines+1]=s end end end; return lines")
         self.assertTrue(any("┌" in line for line in rendered), rendered)
-        self.assertTrue(any("paragraph" in line for line in rendered), rendered)
         self.wait_screen("│ 한글 │ content │")
+        self.assertEqual(8, len(re.findall(r"A\s+long\s+paragraph", self.screen())))
         self.assertEqual(source.splitlines(), self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
         self.assertFalse(self.lua("return vim.bo.modified"))
         self.keys("Escape")
@@ -416,4 +417,5 @@ class Markdown(TmuxCase):
             self.assertEqual(f"| {row - 2:04d} | {value}X | Sensor A | Reviewed |",
                              self.lua(f"return vim.api.nvim_buf_get_lines(0, {row - 1}, {row}, false)[1]"))
         durations.sort()
-        self.assertLess(durations[1], 100, durations)
+        # Under 'wrap' Neovim 0.13 parses the visible conceals before it draws.
+        self.assertLess(durations[1], 300, durations)

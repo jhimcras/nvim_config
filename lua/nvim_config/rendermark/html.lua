@@ -7,7 +7,8 @@ local ns = vim.api.nvim_create_namespace('rendermark_html')
 local state_ns = vim.api.nvim_create_namespace('rendermark_html_state')
 local buffers = {}
 local searching = {}
-local paint_marks
+local mapped = {} -- buffers whose j/k are set up
+local paint -- { ns, ids } while a view is being painted
 local code_span_query
 local styles = {
     mark = 'RendermarkHtmlMark',
@@ -17,8 +18,7 @@ local styles = {
 }
 
 local function put(buf, row, col, opts)
-    local id = vim.api.nvim_buf_set_extmark(buf, ns, row, col, opts)
-    if paint_marks then paint_marks[#paint_marks + 1] = id end
+    paint.ids[#paint.ids + 1] = vim.api.nvim_buf_set_extmark(buf, paint.ns, row, col, opts)
 end
 
 local function source_rows(buf, lines, has_backticks)
@@ -195,16 +195,12 @@ local function conceal_token(buf, row, token)
 end
 
 local function draw_inline(buf, row, data, in_table)
-    local breaks = {}
     for first, last in pairs(data.repaired or {}) do
         put(buf, row, first - 1, { end_col = last, conceal = '' })
     end
     for _, token in ipairs(data.tokens) do
         local tag = token.name
-        if tag == 'br' and not token.close then
-            breaks[#breaks + 1] = token
-            if in_table then conceal_token(buf, row, token) end
-        elseif styles[tag] or in_table and (tag == 'details' or tag == 'summary') then
+        if tag == 'br' and not token.close or styles[tag] or in_table and (tag == 'details' or tag == 'summary') then
             conceal_token(buf, row, token)
         end
     end
@@ -213,57 +209,6 @@ local function draw_inline(buf, row, data, in_table)
             end_col = span[2], hl_group = span[3], hl_mode = 'combine', priority = 210,
         })
     end
-    return breaks
-end
-
-local function styled_chunks(line, first, last, data, style_tokens)
-    if first > last then return { { '' } } end
-    if #data.styles == 0 and #style_tokens == 0 and next(data.conceal) == nil then
-        return { { line:sub(first, last) } }
-    end
-    local changes = { [first] = {}, [last + 1] = {} }
-    local function range(a, b, key)
-        a, b = math.max(first, a), math.min(last, b)
-        if a > b then return end
-        changes[a] = changes[a] or {}
-        changes[b + 1] = changes[b + 1] or {}
-        changes[a][key] = (changes[a][key] or 0) + 1
-        changes[b + 1][key] = (changes[b + 1][key] or 0) - 1
-    end
-    for _, span in ipairs(data.styles) do range(span[1] + 1, span[2], span[3]) end
-    for _, token in ipairs(style_tokens) do range(token.first, token.last, 'conceal') end
-    for a, b in pairs(data.conceal) do range(a, b, 'conceal') end
-    local chunks, active, from = {}, {}, first
-    local positions = vim.tbl_keys(changes)
-    table.sort(positions)
-    for _, pos in ipairs(positions) do
-        if pos > from and not active.conceal then
-            local groups = vim.tbl_keys(active)
-            table.sort(groups)
-            local group = #groups > 1 and groups or groups[1]
-            chunks[#chunks + 1] = { line:sub(from, pos - 1), group }
-        end
-        for group, delta in pairs(changes[pos]) do
-            local count = (active[group] or 0) + delta
-            active[group] = count > 0 and count or nil
-        end
-        from = pos
-    end
-    if #chunks == 0 then return { { '' } } end
-    return chunks
-end
-
-local function draw_br(buf, row, line, breaks, data)
-    local rows, style_tokens = {}, {}
-    for _, token in ipairs(data.tokens) do
-        if styles[token.name] then style_tokens[#style_tokens + 1] = token end
-    end
-    for i, token in ipairs(breaks) do
-        local next_br = breaks[i + 1]
-        rows[i] = styled_chunks(line, token.last + 1, next_br and next_br.first - 1 or #line, data, style_tokens)
-    end
-    put(buf, row, breaks[1].first - 1, { end_col = #line, conceal = '' })
-    put(buf, row, 0, { virt_lines = rows })
 end
 
 local function summary_text(block)
@@ -279,10 +224,11 @@ end
 
 -- Keep the HTML layout when the sole edit is to an isolated plain paragraph.
 -- Neither its source coordinates nor the Markdown block boundaries can move.
-function M.reuse_prose(buf, row, tick, segments)
+function M.reuse_prose(buf, row, tick, segments, target_ns)
     local cache = buffers[buf]
-    if not cache or cache.tick ~= tick or not cache.painted or cache.cursor_row ~= row
-        or not vim.deep_equal(cache.segments, segments) or next(cache.rows) == nil or cache.rows[row]
+    local view = cache and cache.views[target_ns or ns]
+    if not view or cache.tick ~= tick or not cache.painted or view.cursor_row ~= row
+        or not vim.deep_equal(view.segments, segments) or next(cache.rows) == nil or cache.rows[row]
         or cache.skip[row] or cache.tables[row] or cache.hidden[row] then return false end
     local lines = cache.lines
     local previous, old, following = lines[row], lines[row + 1], lines[row + 2]
@@ -301,21 +247,81 @@ function M.reuse_prose(buf, row, tick, segments)
     return true
 end
 
-function M.refresh(buf, cursor_row, segments, width)
-    if buf == 0 then buf = vim.api.nvim_get_current_buf() end
+-- Rescan after an edit and conceal the collapsed rows in every window, so
+-- scrolling and motions skip the body offscreen too.
+local function sync(buf)
     local cache = buffers[buf]
     local tick = vim.api.nvim_buf_get_changedtick(buf)
     if not cache or cache.tick ~= tick then
         local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
         local old = prior_state(buf, cache and cache.blocks)
+        for view_ns in pairs(cache and cache.views or {}) do
+            vim.api.nvim_buf_clear_namespace(buf, view_ns, 0, -1)
+        end
         cache = scan(buf, lines, old)
         cache.tick = tick
+        cache.views, cache.table_breaks = {}, {}
         vim.api.nvim_buf_clear_namespace(buf, state_ns, 0, -1)
         for _, block in ipairs(cache.blocks) do
             block.id = vim.api.nvim_buf_set_extmark(buf, state_ns, block.first, 0, {})
         end
         buffers[buf] = cache
     end
+    if not cache.painted then
+        vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+        cache.hidden = {}
+        for _, block in ipairs(cache.blocks) do
+            if not block.expanded then
+                for row = block.first + 1, block.last do
+                    cache.hidden[row] = true
+                    vim.api.nvim_buf_set_extmark(buf, ns, row, 0, { conceal_lines = '' })
+                end
+            end
+        end
+        for _, view in pairs(cache.views) do view.stale = true end
+        cache.painted = true
+    end
+    return cache
+end
+
+-- The collapsed label replaces the opener; the cursor row keeps its source and
+-- shows the label after it.
+local function draw_label(buf, row, line, block, width, on_cursor)
+    local one_row = block.first == block.last
+    if on_cursor then
+        if not block.expanded then
+            put(buf, row, #line, {
+                virt_text = { { ' ▶ ' .. summary_text(block), 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline',
+            })
+        end
+        return
+    end
+    if one_row and block.expanded then
+        put(buf, row, 0, { virt_text = { { '▼ ', 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline' })
+        return
+    end
+    local label = block.expanded and '▼' or ('▶ ' .. summary_text(block))
+    if not block.expanded then
+        local layout = wrap_text.wrap_line(label, width, math.max(1, width - 2), 2)
+        if layout.first_end_byte then
+            label = label:sub(1, layout.first_end_byte)
+            local rows = {}
+            for _, continuation in ipairs(layout.lines) do
+                rows[#rows + 1] = { { continuation, 'RendermarkHtmlDetails' } }
+            end
+            put(buf, row, 0, { virt_lines = rows })
+        end
+    end
+    local replaced = one_row and #line or block.opener.last
+    put(buf, row, 0, { end_col = replaced, conceal = '' })
+    put(buf, row, 0, { virt_text = { { label, 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline' })
+end
+
+-- Paint rows of `segments` for one window; `target_ns` is its namespace.
+function M.refresh(buf, cursor_row, segments, width, target_ns)
+    if buf == 0 then buf = vim.api.nvim_get_current_buf() end
+    target_ns = target_ns or ns
+    local cache = sync(buf)
     if not segments then
         segments = {}
         for _, win in ipairs(vim.fn.win_findbuf(buf)) do
@@ -325,98 +331,89 @@ function M.refresh(buf, cursor_row, segments, width)
     end
     local win = vim.api.nvim_get_current_win()
     width = width or vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff
-    local same_view = width == cache.width and vim.deep_equal(segments, cache.segments)
-    if cache.painted and same_view and cursor_row ~= cache.cursor_row
-        and not cache.br_rows[cursor_row] and not cache.br_rows[cache.cursor_row] then
-        cache.cursor_row = cursor_row
+    local view = cache.views[target_ns]
+    if view and not view.stale and width == view.width and vim.deep_equal(segments, view.segments)
+        and (cursor_row == view.cursor_row
+            or not cache.starts[cursor_row] and not cache.starts[view.cursor_row]) then
+        view.cursor_row = cursor_row
         return
     end
-    if cache.painted and same_view and cursor_row == cache.cursor_row then return end
-    local hidden = cache.hidden or {}
-    if not cache.painted then
-        vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-        hidden = {}
-        -- Keep collapsed rows concealed globally so scrolling and motions skip the body.
-        for _, block in ipairs(cache.blocks) do
-            if not block.expanded then
-                for row = block.first + 1, block.last do
-                    hidden[row] = true
-                    put(buf, row, 0, { conceal_lines = '' })
-                end
-            end
-        end
-    else
-        for _, id in ipairs(cache.paint_marks or {}) do
-            vim.api.nvim_buf_del_extmark(buf, ns, id)
-        end
+    for _, id in ipairs(view and view.ids or {}) do
+        vim.api.nvim_buf_del_extmark(buf, target_ns, id)
     end
+    paint = { ns = target_ns, ids = {} }
     local visible = {}
     for _, segment in ipairs(segments) do
         for row = segment[1], math.min(segment[2], #cache.lines) - 1 do visible[row] = true end
     end
-    paint_marks = {}
-    local br_rows, table_breaks = {}, {}
     for row in pairs(visible) do
         local line = cache.lines[row + 1]
-        if not hidden[row] and not cache.skip[row] then
+        if not cache.hidden[row] and not cache.skip[row] then
             local block = cache.starts[row]
             if block then
-                local label = block.expanded and '▼' or ('▶ ' .. summary_text(block))
-                if not block.expanded then
-                    local layout = wrap_text.wrap_line(label, width, math.max(1, width - 2), 2)
-                    if layout.first_end_byte then
-                        label = label:sub(1, layout.first_end_byte)
-                        local rows = {}
-                        for _, continuation in ipairs(layout.lines) do
-                            rows[#rows + 1] = { { continuation, 'RendermarkHtmlDetails' } }
-                        end
-                        put(buf, row, 0, { virt_lines = rows })
-                    end
-                end
-                if block.first == block.last and block.expanded then
-                    conceal_token(buf, row, block.opener)
-                    put(buf, row, 0, {
-                        virt_text = { { label .. ' ', 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline',
-                    })
-                else
-                    local replaced = block.first == block.last and line or line:sub(1, block.opener.last)
-                    local pad = math.max(0, vim.fn.strdisplaywidth(replaced) - vim.fn.strdisplaywidth(label))
-                    put(buf, row, 0, {
-                        virt_text = { { label .. string.rep(' ', pad), 'RendermarkHtmlDetails' } },
-                        virt_text_pos = 'overlay',
-                    })
-                end
+                draw_label(buf, row, line, block, width, row == cursor_row)
+                if block.expanded and block.first == block.last then conceal_token(buf, row, block.opener) end
             end
             local closer = cache.ends[row]
             if closer and closer.expanded then conceal_token(buf, row, closer.closer) end
             local data = cache.rows[row]
             if data and not (block and not block.expanded and block.first == block.last) then
-                local breaks = draw_inline(buf, row, data, cache.tables[row])
+                draw_inline(buf, row, data, cache.tables[row])
                 for _, token in ipairs(data.tokens) do
                     if token.summary_block and token.summary_block.expanded then conceal_token(buf, row, token) end
-                end
-                if #breaks > 0 then
-                    if cache.tables[row] then
-                        local cols = {}
-                        for _, token in ipairs(breaks) do cols[token.first - 1] = true end
-                        table_breaks[row] = cols
-                    else
-                        br_rows[row] = true
-                        if row ~= cursor_row then draw_br(buf, row, line, breaks, data) end
-                    end
                 end
             end
         end
     end
-    cache.paint_marks = paint_marks
-    paint_marks = nil
-    cache.segments = vim.deepcopy(segments)
-    cache.hidden = hidden
-    cache.br_rows = br_rows
-    cache.table_breaks = table_breaks
-    cache.cursor_row = cursor_row
-    cache.width = width
-    cache.painted = true
+    cache.views[target_ns] = {
+        ids = paint.ids, segments = vim.deepcopy(segments), width = width, cursor_row = cursor_row,
+    }
+    paint = nil
+end
+
+-- After a block changed state: every painted window shows it.
+local function repaint(buf)
+    local cache = buffers[buf]
+    cache.painted = false
+    sync(buf)
+    for view_ns, view in pairs(cache.views) do
+        M.refresh(buf, view.cursor_row, view.segments, view.width, view_ns)
+    end
+end
+
+function M.has_breaks(buf)
+    local cache = buffers[buf]
+    if not cache then return false end
+    if cache.has_breaks == nil then
+        cache.has_breaks = false
+        for row, data in pairs(cache.rows) do
+            for _, token in ipairs(data.tokens) do
+                if token.name == 'br' and not cache.tables[row] then cache.has_breaks = true end
+            end
+        end
+    end
+    return cache.has_breaks
+end
+
+local function br_tokens(tokens)
+    local out = {}
+    for _, token in ipairs(tokens) do
+        if token.name == 'br' and not token.close then out[#out + 1] = token end
+    end
+    return #out > 0 and out or nil
+end
+
+-- <br> tokens of a line being typed, without rescanning the document around it.
+function M.line_breaks(line)
+    return br_tokens((html_tokens.scan(line, false)))
+end
+
+-- <br> tokens of a prose row, in order. Rows inside tables use table_breaks.
+function M.breaks(buf, row)
+    local cache = buffers[buf]
+    local data = cache and cache.rows[row]
+    if not data or cache.tables[row] or cache.skip[row] or cache.hidden[row] then return nil end
+    return br_tokens(data.tokens)
 end
 
 function M.table_breaks(buf, row)
@@ -424,7 +421,6 @@ function M.table_breaks(buf, row)
     local cache = buffers[buf]
     if not cache or not cache.tables[row] or cache.skip[row] or cache.hidden[row] then return nil end
     if cache.table_breaks[row] == nil then
-        -- A visible table can include source rows outside the painted range.
         local cols = {}
         local data = cache.rows[row]
         for _, token in ipairs(data and data.tokens or {}) do
@@ -448,12 +444,25 @@ local function reveal_row(win, row)
     for _, block in ipairs(cache.blocks) do
         if row > block.first and row <= block.last then block.expanded = true end
     end
-    cache.painted = false
-    M.refresh(buf, row)
+    repaint(buf)
     vim.api.nvim_exec_autocmds('User', {
         pattern = 'MarkdownDetailsChanged', modeline = false,
         data = { buf = buf, win = win },
     })
+end
+
+-- Keys that pass over a collapsed block instead of jumping into it.
+local passing_keys = {}
+for _, key in ipairs({ '<C-e>', '<C-y>', '<C-d>', '<C-u>', '<C-f>', '<C-b>', '<PageDown>', '<PageUp>',
+    '<ScrollWheelDown>', '<ScrollWheelUp>', '<Down>', '<Up>', '<S-Down>', '<S-Up>', '<C-n>', '<C-p>',
+    '<Space>', '<BS>', 'j', 'k', '+', '-', 'H', 'M', 'L', 'w', 'W', 'b', 'B', 'e', 'E', '(', ')', '{', '}' }) do
+    passing_keys[vim.keycode(key)] = true
+end
+local last_key
+
+-- True while the latest key scrolls or steps through the text.
+function M.passing()
+    return last_key ~= nil and passing_keys[last_key] or false
 end
 
 -- Motions can enter conceal_lines rows; keep the cursor on visible lines.
@@ -469,11 +478,11 @@ function M.skip_hidden(win, previous)
             if mark[4].conceal_lines ~= nil then concealed = true; break end
         end
         if not concealed then return false end
-        M.refresh(buf, row)
-        cache = buffers[buf]
+        cache = sync(buf)
     end
     if not cache.hidden[row] then return false end
-    if searching[win] then
+    -- A jump (:7, a mark, undo, search) shows its target.
+    if searching[win] or last_key and not passing_keys[last_key] then
         reveal_row(win, row)
         return false
     end
@@ -484,7 +493,10 @@ function M.skip_hidden(win, previous)
                 and block.last + 1 < #cache.lines then
                 target = block.last + 1
             end
-            vim.api.nvim_win_set_cursor(win, { target + 1, 0 })
+            vim.api.nvim_win_call(win, function()
+                local want = vim.fn.winsaveview().curswant
+                vim.fn.cursor({ target + 1, vim.fn.virtcol2col(0, target + 1, want + 1), 0, want + 1 })
+            end)
             return true
         end
     end
@@ -494,18 +506,29 @@ end
 function M.clear(buf)
     if buf == 0 then buf = vim.api.nvim_get_current_buf() end
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    if buffers[buf] then buffers[buf].painted = false end
+    if buffers[buf] then
+        for view_ns in pairs(buffers[buf].views) do vim.api.nvim_buf_clear_namespace(buf, view_ns, 0, -1) end
+        buffers[buf].views, buffers[buf].painted = {}, false
+    end
 end
 
-local function set_details(expanded, all)
+-- Forget one window's paint; the collapsed rows stay concealed.
+function M.clear_view(buf, view_ns)
+    local cache = buffers[buf]
+    local view = cache and cache.views[view_ns]
+    if not view then return end
+    for _, id in ipairs(view.ids) do vim.api.nvim_buf_del_extmark(buf, view_ns, id) end
+    cache.views[view_ns] = nil
+end
+
+local function set_details(expanded, all, at)
     if vim.wo.diff then return false end
     local buf = vim.api.nvim_get_current_buf()
     local ft = vim.bo[buf].filetype
     if (ft ~= 'markdown' and ft ~= 'markdown.mdx')
         or vim.b[buf].markdown_visual_wrap == false then return false end
-    local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-    M.refresh(buf, row)
-    local cache = buffers[buf]
+    local row = at or vim.api.nvim_win_get_cursor(0)[1] - 1
+    local cache = sync(buf)
     local changed = false
     for i = #cache.blocks, 1, -1 do
         local block = cache.blocks[i]
@@ -515,17 +538,18 @@ local function set_details(expanded, all)
             if block.expanded ~= state then
                 block.expanded = state
                 changed = true
-                if not state and row ~= block.first then
-                    row = block.first
-                    vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+                for _, win in ipairs(state and {} or vim.fn.win_findbuf(buf)) do
+                    local lnum = vim.api.nvim_win_get_cursor(win)[1] - 1
+                    if lnum > block.first and lnum <= block.last then
+                        vim.api.nvim_win_set_cursor(win, { block.first + 1, 0 })
+                    end
                 end
             end
             if not all then break end
         end
     end
     if changed then
-        cache.painted = false
-        M.refresh(buf, row)
+        repaint(buf)
         vim.api.nvim_exec_autocmds('User', {
             pattern = 'MarkdownDetailsChanged', modeline = false,
             data = { buf = buf, win = vim.api.nvim_get_current_win() },
@@ -534,8 +558,125 @@ local function set_details(expanded, all)
     return changed
 end
 
+-- READ mode hides the cursor, so there a block outside it means the first one in view.
 function M.toggle()
-    return set_details()
+    if set_details() then return true end
+    if not vim.w.read_mode_active then return false end
+    local cache = buffers[vim.api.nvim_get_current_buf()]
+    for _, block in ipairs(cache and cache.blocks or {}) do
+        if block.first + 1 >= vim.fn.line('w0') and block.first + 1 <= vim.fn.line('w$')
+            and not cache.hidden[block.first] then
+            return set_details(nil, false, block.first)
+        end
+    end
+    return false
+end
+
+-- The block whose ▶/▼ marker is under the mouse.
+function M.on_marker(mouse)
+    if mouse.winid == 0 or mouse.line == 0 then return nil end
+    local buf = vim.api.nvim_win_get_buf(mouse.winid)
+    local cache = buffers[buf]
+    local block = cache and cache.starts[mouse.line - 1]
+    if not block or cache.hidden[block.first] then return nil end
+    local origin = vim.fn.screenpos(mouse.winid, mouse.line, 1)
+    if mouse.screenrow ~= origin.row or mouse.screencol < origin.col or mouse.screencol > origin.col + 1 then
+        return nil
+    end
+    return block
+end
+
+function M.click(mouse)
+    local block = M.on_marker(mouse)
+    if not block then return false end
+    return vim.api.nvim_win_call(mouse.winid, function() return set_details(nil, false, block.first) end)
+end
+
+-- Native line count that covers `count` visible lines from the cursor; closed
+-- folds already count as one line natively. nil when nothing hidden is crossed.
+local function native_count(cache, direction, count)
+    local row, last = vim.fn.line('.'), vim.fn.line('$')
+    local steps, seen, best, crossed = 0, 0, 0, false
+    while seen < count do
+        local edge = direction > 0 and vim.fn.foldclosedend(row) or vim.fn.foldclosed(row)
+        row = (edge == -1 and row or edge) + direction
+        if row < 1 or row > last then break end
+        steps = steps + 1
+        if cache.hidden[row - 1] then
+            crossed = true
+        else
+            seen, best = seen + 1, steps
+        end
+    end
+    return crossed and best or nil
+end
+
+-- j/k over collapsed blocks. Returns false when native movement is right.
+function M.step(direction, count)
+    local cache = buffers[vim.api.nvim_get_current_buf()]
+    if not cache or vim.wo.diff or next(cache.hidden or {}) == nil then return false end
+    cache = sync(vim.api.nvim_get_current_buf())
+    local key = direction > 0 and 'j' or 'k'
+    if count == 0 then
+        local view = vim.fn.winsaveview()
+        vim.cmd('normal! g' .. key)
+        if not cache.hidden[vim.fn.line('.') - 1] then return true end
+        vim.fn.winrestview(view)
+    end
+    local native = native_count(cache, direction, math.max(1, count))
+    if native == nil then return false end
+    if native > 0 then vim.cmd('normal! ' .. native .. key) end
+    return true
+end
+
+-- { and } treat a collapsed block as one piece of text.
+local function paragraph(direction)
+    local key = direction > 0 and '}' or '{'
+    local cache = buffers[vim.api.nvim_get_current_buf()]
+    local start = vim.api.nvim_win_get_cursor(0)
+    for _ = 1, vim.v.count1 do
+        vim.cmd('normal! ' .. key)
+        while cache and not vim.wo.diff and cache.hidden[vim.fn.line('.') - 1] do
+            local row = vim.fn.line('.') - 1
+            local edge = row
+            for _, block in ipairs(cache.blocks) do
+                if not block.expanded and row > block.first and row <= block.last then
+                    edge = direction > 0 and math.max(edge, block.last) or math.min(edge, block.first)
+                end
+            end
+            vim.api.nvim_win_set_cursor(0, { edge + 1, 0 })
+            if edge + 1 == (direction > 0 and vim.fn.line('$') or 1) then break end
+            vim.cmd('normal! ' .. key)
+        end
+    end
+    -- Like the native motion, an operator includes the last character of the buffer.
+    local stop = vim.api.nvim_win_get_cursor(0)
+    if direction > 0 and vim.fn.mode(1):match('^no') and stop[1] == vim.fn.line('$')
+        and #vim.api.nvim_get_current_line() > 0 then
+        vim.api.nvim_win_set_cursor(0, start)
+        vim.cmd('normal! v')
+        vim.api.nvim_win_set_cursor(0, stop)
+    end
+end
+
+-- ]] and [[ from the runtime also stop at headings inside collapsed blocks.
+local function wrap_heading_maps(buf)
+    for _, key in ipairs({ ']]', '[[' }) do
+        local previous = vim.api.nvim_buf_call(buf, function() return vim.fn.maparg(key, 'n', false, true) end)
+        if previous.buffer == 1 and previous.callback and previous.desc ~= 'Jump to visible heading' then
+            vim.keymap.set('n', key, function()
+                local view = vim.fn.winsaveview()
+                local cache = buffers[vim.api.nvim_get_current_buf()]
+                local before
+                repeat
+                    before = vim.fn.line('.')
+                    previous.callback()
+                    local hidden = cache and not vim.wo.diff and cache.hidden[vim.fn.line('.') - 1]
+                    if hidden and vim.fn.line('.') == before then vim.fn.winrestview(view) end
+                until not hidden or vim.fn.line('.') == before or vim.fn.line('.') == view.lnum
+            end, { buffer = buf, silent = true, desc = 'Jump to visible heading' })
+        end
+    end
 end
 
 function M.setup()
@@ -550,9 +691,10 @@ function M.setup()
     vim.api.nvim_create_autocmd('ColorScheme', { group = group, callback = highlights })
     vim.api.nvim_create_autocmd('BufWipeout', {
         group = group,
-        callback = function(args) buffers[args.buf] = nil end,
+        callback = function(args) buffers[args.buf], mapped[args.buf] = nil, nil end,
     })
-    vim.api.nvim_create_user_command('MarkdownDetailsToggle', M.toggle, {})
+    vim.api.nvim_create_user_command('MarkdownDetailsToggle', function() M.toggle() end, {})
+    vim.on_key(function(key) if key ~= '' then last_key = key end end, ns)
     vim.api.nvim_create_autocmd('CmdlineLeave', {
         group = group,
         callback = function()
@@ -572,6 +714,25 @@ function M.setup()
     vim.api.nvim_create_autocmd('FileType', {
         group = group, pattern = { 'markdown', 'markdown.mdx' },
         callback = function(args)
+            -- The runtime ftplugin may map its heading motions after this event.
+            vim.schedule(function()
+                if vim.api.nvim_buf_is_valid(args.buf) then wrap_heading_maps(args.buf) end
+            end)
+            -- Once per buffer: image scrolling and READ mode wrap these maps.
+            for key, direction in pairs(mapped[args.buf] and {} or { j = 1, k = -1 }) do
+                for _, lhs in ipairs({ key, 'g' .. key }) do
+                    vim.keymap.set({ 'n', 'x' }, lhs, function()
+                        local count = vim.v.count
+                        if M.step(direction, count) then return end
+                        vim.api.nvim_feedkeys(count > 0 and count .. lhs or 'g' .. key, 'ni', false)
+                    end, { buffer = args.buf, desc = 'Move over collapsed details' })
+                end
+            end
+            mapped[args.buf] = true
+            for key, direction in pairs({ ['}'] = 1, ['{'] = -1 }) do
+                vim.keymap.set({ 'n', 'x', 'o' }, key, function() paragraph(direction) end,
+                    { buffer = args.buf, desc = 'Move by paragraph over collapsed details' })
+            end
             vim.keymap.set('n', 'gi', function()
                 if not vim.wo.diff and vim.b.markdown_visual_wrap ~= false then
                     local row = vim.api.nvim_buf_get_mark(args.buf, '.')[1]

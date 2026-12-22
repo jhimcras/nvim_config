@@ -1,6 +1,7 @@
 -- The CursorMoved path re-renders only the rows the cursor left and entered.
 -- Every check compares it with a full refresh of an identical buffer and window.
 local wrap = require('nvim_config.rendermark.wrap')
+local views = require('nvim_config.rendermark.view')
 
 local long = 'Lorem ipsum dolor sit amet, **consectetur** adipiscing elit, sed do eiusmod '
     .. 'tempor incididunt ut labore et dolore magna aliqua, quis `nostrud` exercitation.'
@@ -32,13 +33,14 @@ local doc = {
     long,
 }
 
-local names = { 'markdown_visual_wrap', 'rendermark_deco', 'rendermark_html' }
+local kinds = { 'wrap', 'deco', 'html' }
 
--- Marks anchored on the visible rows (plus the row above topline), without ids.
-local function snapshot(buf, first, last)
+-- Marks `win` shows on the visible rows (plus the row above topline), without ids.
+local function snapshot(win, first, last)
+    local buf, view = vim.api.nvim_win_get_buf(win), views.get(win)
     local out = {}
-    for _, name in ipairs(names) do
-        local ns = vim.api.nvim_create_namespace(name)
+    for _, name in ipairs(kinds) do
+        local ns = view[name]
         for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, { first, 0 }, { last - 1, -1 },
             { details = true })) do
             local d = m[4]
@@ -91,9 +93,10 @@ describe('wrap cursor refresh', function()
         local view = vim.api.nvim_win_call(a_win, vim.fn.winsaveview)
         vim.api.nvim_win_call(b_win, function() vim.fn.winrestview(view) end)
         wrap.refresh(b_win)
+        wrap.refresh(b_win) -- the first layout can bring more rows into view
         local info = vim.fn.getwininfo(a_win)[1]
         local first, last = math.max(info.topline - 2, 0), info.botline
-        assert.are.same(snapshot(b_buf, first, last), snapshot(a_buf, first, last))
+        assert.are.same(snapshot(b_win, first, last), snapshot(a_win, first, last))
     end
 
     local function move(row, col)
@@ -104,15 +107,16 @@ describe('wrap cursor refresh', function()
 
     local function count_marks(fn)
         local original = vim.api.nvim_buf_set_extmark
-        local n = 0
-        vim.api.nvim_buf_set_extmark = function(...)
+        local n, rows = 0, {}
+        vim.api.nvim_buf_set_extmark = function(buf, ns, row, ...)
             n = n + 1
-            return original(...)
+            rows[row] = true
+            return original(buf, ns, row, ...)
         end
         local ok, err = pcall(fn)
         vim.api.nvim_buf_set_extmark = original
         assert(ok, err)
-        return n
+        return n, vim.tbl_keys(rows)
     end
 
     it('matches a full refresh after each j/k step', function()
@@ -229,7 +233,7 @@ describe('wrap cursor refresh', function()
     it('defers typing on the cursor row, then renders it', function()
         move(3)
         drain()
-        local n = count_marks(function()
+        local _, rows = count_marks(function()
             for i = 1, 3 do
                 vim.api.nvim_buf_set_text(a_buf, 2, 0, 2, 0, { 'x' })
                 vim.api.nvim_win_set_cursor(a_win, { 3, i })
@@ -238,7 +242,7 @@ describe('wrap cursor refresh', function()
                 drain()
             end
         end)
-        assert.are.equal(0, n)
+        assert.are.same({ 2 }, rows) -- only the padding of the typed row
         vim.api.nvim_buf_set_text(b_buf, 2, 0, 2, 0, { 'xxx' })
         vim.wait(300, function() return false end)
         drain()

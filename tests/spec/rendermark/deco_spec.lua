@@ -18,8 +18,9 @@ describe('deco.code_width', function()
         assert.equals(62, deco.code_width({ 20, 60 }, 0))
     end)
 
-    it('never clamps to a window width', function()
+    it('clamps only to a given limit', function()
         assert.equals(202, deco.code_width({ 200 }, 0))
+        assert.equals(80, deco.code_width({ 200 }, 0, 80))
     end)
 
     it('makes room for a long language label', function()
@@ -321,14 +322,9 @@ describe('deco rendering', function()
         assert.is_nil(find(1, is_quote))
         assert.is_truthy(find(4, is_quote))
 
-        local function continuation_marks(row)
-            return vim.api.nvim_buf_get_extmarks(0, -1, { row, 0 }, { row, -1 },
-                { details = true, type = 'virt_lines' })
-        end
-        local literal = continuation_marks(1)
-        assert.is_true(#literal > 0)
-        assert.is_nil(vim.inspect(literal):find('RendermarkQuote', 1, true))
-        assert.is_truthy(vim.inspect(continuation_marks(4)):find('RendermarkQuote', 1, true))
+        -- The bar repeats on the wrapped rows of the quote only.
+        assert.is_nil(find(1, function(d) return d.virt_text_repeat_linebreak end))
+        assert.is_truthy(find(4, function(d) return d.virt_text_repeat_linebreak end))
     end)
 
     it('draws a code block at min_width with bars and a right-aligned language', function()
@@ -392,14 +388,11 @@ describe('deco rendering', function()
 
     it('starts the bars of an indented block on the content column', function()
         render({ '- item', '  ```lua', '  local x = 1', '  ```', 'tail' })
-        local top = find(1, function(d) return d.virt_text_pos == 'overlay' end)
-        assert.is_truthy(top)
-        assert.equals('  ', top.virt_text[1][1])
-        assert.is_nil(top.virt_text[1][2]) -- unhighlighted: outside the block
-        assert.equals(2 + 50, width_of(top.virt_text))
-        local bottom = find(3, function(d) return d.virt_text_pos == 'overlay' end)
-        assert.is_truthy(bottom)
-        assert.equals(2 + 50, width_of(bottom.virt_text))
+        for _, row in ipairs({ 1, 3 }) do
+            local bar = find(row, function(d, col) return d.virt_text_pos == 'overlay' and col == 2 end)
+            assert.is_truthy(bar)
+            assert.equals(50, width_of(bar.virt_text))
+        end
         assert.equals(50, code_row_width(2)) -- content lines up with the bars
     end)
 
@@ -439,13 +432,13 @@ describe('deco rendering', function()
         assert.is_true(ok, tostring(err))
     end)
 
-    it('widens a code block past the window rather than clamping', function()
+    it('keeps a code block inside the window and fills the rows of a wrapped line', function()
         local long = 'local x = "' .. string.rep('y', 200) .. '"'
         render({ '```lua', long, '```', 'tail' })
         local top = find(0, function(d) return d.virt_text_pos == 'overlay' end)
         assert.is_truthy(top)
-        assert.equals(#long + 2, width_of(top.virt_text))
-        assert.is_true(width_of(top.virt_text) > vim.api.nvim_win_get_width(0))
+        assert.equals(vim.api.nvim_win_get_width(0), width_of(top.virt_text))
+        assert.is_truthy(find(1, function(d) return d.hl_group == 'RendermarkCode' and d.hl_eol end))
     end)
 
     it('leaves a plantuml block to the image renderer', function()
@@ -517,16 +510,19 @@ describe('deco rendering', function()
         end
     end)
 
-    it('styles both Setext heading levels and hides their underline outside the cursor row', function()
+    it('styles both Setext heading levels and draws their underline as a rule outside the cursor row', function()
         local lines = { 'one', '===', '', 'two', '---', '', 'end' }
         render(lines)
         for _, lnum in ipairs({ 0, 3 }) do
             assert.is_truthy(find(lnum, function(d) return d.hl_group == 'RendermarkHeading' end))
-            assert.is_truthy(find(lnum + 1, function(d) return d.conceal_lines ~= nil end))
+            local rule = find(lnum + 1, function(d) return d.virt_text_pos == 'overlay' end)
+            assert.is_truthy(rule)
+            assert.equals(3, width_of(rule.virt_text))
+            assert.is_nil(find(lnum + 1, function(d) return d.conceal_lines ~= nil end))
         end
         assert.are.same(lines, vim.api.nvim_buf_get_lines(0, 0, -1, false))
         render(lines, 2)
-        assert.is_nil(find(1, function(d) return d.conceal_lines ~= nil end))
+        assert.is_nil(find(1, function(d) return d.virt_text ~= nil end))
     end)
 
     it('conceals valid ATX closing markers and preserves literal hashes', function()

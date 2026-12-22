@@ -64,7 +64,7 @@ end
 -- Display metrics from foreign extmarks over [first, last), keyed by row:
 --   conceals[row] = conceal ranges and hl_group highlights
 --   inserts[row]  = { b = byte_col, w = width } of inline virt_text
-function M.collect_deco(buf, first, last, own_ns, img_ns)
+function M.collect_deco(buf, first, last, own_ns, img_ns, visible)
     local conceals, inserts = {}, {}
     local ok, marks = pcall(vim.api.nvim_buf_get_extmarks, buf, -1,
         { first, 0 }, { last, -1 }, { details = true })
@@ -76,7 +76,7 @@ function M.collect_deco(buf, first, last, own_ns, img_ns)
     for _, m in ipairs(marks) do
         local row, col, d = m[2], m[3], m[4]
         local nsid = d.ns_id
-        if nsid ~= own_ns and nsid ~= img_ns and not image_namespaces[nsid] then
+        if nsid ~= own_ns and nsid ~= img_ns and (not visible or visible(nsid)) and not image_namespaces[nsid] then
             if d.conceal ~= nil and d.end_col and d.end_col > col
                 and (d.end_row == nil or d.end_row == row) then
                 seq = seq + 1

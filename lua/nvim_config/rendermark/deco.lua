@@ -1,5 +1,5 @@
 -- Markdown decorations: headings, breaks, checkboxes, bullets, quotes, code blocks.
--- Passive: rendermark.wrap calls it before wrapping the same rows, since wrap's
+-- Passive: rendermark.wrap calls it before laying out the same rows, since wrap's
 -- collect_deco reads these extmarks for line widths.
 -- A conceal replacement is a single character, so wider glyphs need extra padding.
 
@@ -61,7 +61,8 @@ local defaults = {
 }
 
 local config = vim.deepcopy(defaults)
-local ns = vim.api.nvim_create_namespace('rendermark_deco')
+local base_ns = vim.api.nvim_create_namespace('rendermark_deco')
+local ns = base_ns -- namespace of the render_range call in progress
 local fence_query
 local fence_highlighters = {}
 
@@ -152,8 +153,26 @@ function M.metrics()
     return metrics
 end
 
--- Block width: widest line + padding + label, at least min_width. Not clamped.
-function M.code_width(widths, lang_w)
+-- 'formatlistpat' whose match length is the hanging indent 'breakindent' uses:
+-- quote and list markers, minus the columns a checkbox glyph saves.
+function M.list_pattern()
+    local quote = [[\%(\s*>[> ]*\)\?\s*]]
+    local box = [[\[.\]\s\+]]
+    local function checkbox(marker, saved)
+        saved = math.max(0, saved)
+        return ([[\%%(^%s%s%s\)\@=\_^.\{%d}\zs.\{-}\]\s\+]]):format(quote, marker, box, saved)
+    end
+    local glyph = dw(config.checkbox.unchecked) + 1
+    return table.concat({
+        checkbox([[[-*+]\s\+]], 2 + 4 - glyph), -- the bullet is hidden as well
+        checkbox([[\d\+[.)]\s\+]], 4 - glyph),
+        '^' .. quote .. [[\%([-*+]\|\d\+[.)]\)\s\+]],
+        [[^\s*>[> ]*]],
+    }, [[\|]])
+end
+
+-- Block width: widest line + padding + label, at least min_width, at most `limit`.
+function M.code_width(widths, lang_w, limit)
     local pad = config.code.pad
     local width = config.code.min_width
     for _, w in ipairs(widths) do
@@ -162,7 +181,7 @@ function M.code_width(widths, lang_w)
     if lang_w > 0 then
         width = math.max(width, lang_w + pad * 2)
     end
-    return width
+    return limit and math.max(1, math.min(width, limit)) or width
 end
 
 -- One virt_line spanning the block, with an optional right-aligned `label`.
@@ -266,13 +285,15 @@ local function render_heading(buf, node)
     end
 end
 
--- Standalone thematic break.
+-- Standalone thematic break, after its container's indent and quote bars.
 local function render_rule(buf, node, rule_width)
     local row, col = node:range()
     local line = line_at(buf, row) or ''
+    local prefix = line:match('^[%s>]*')
+    col = math.max(col, #prefix)
     mark(buf, row, col, { end_col = #line, conceal = '' })
     mark(buf, row, col, {
-        virt_text = M.rule_chunks(rule_width),
+        virt_text = M.rule_chunks(rule_width - dw(prefix)),
         virt_text_pos = 'overlay',
     })
 end
@@ -425,6 +446,8 @@ local function render_code(buf, node, first, last, cur, view_width)
             if row > r1 then closing = row end
         end
     end
+    -- Inside a quote the node also covers the next row's '> '.
+    if closing then r2 = closing end
     if lang and vim.tbl_contains(config.diagram.disable_deco_langs, lang:lower()) then
         return r1, r2
     end
@@ -446,7 +469,7 @@ local function render_code(buf, node, first, last, cur, view_width)
         local _, lead, text_w = row_geom(line)
         widths[#widths + 1] = lead + text_w
     end
-    local width = M.code_width(widths, lang and dw(lang) or 0)
+    local width = M.code_width(widths, lang and dw(lang) or 0, view_width - indent_w)
 
     -- One row of the background rectangle.
     local function paint_row(row, line)
@@ -459,13 +482,11 @@ local function render_code(buf, node, first, last, cur, view_width)
             })
         end
         if #line > start then
-            mark(buf, row, start, { end_col = #line, hl_group = 'RendermarkCode' })
-        end
-        if row ~= cur and indent_w + pad + lead + text_w > view_width then
+            -- A line wider than the block wraps; its last row fills to the edge.
+            local wraps = pad + lead + text_w > width
             mark(buf, row, start, {
-                virt_text = { { '…', 'RendermarkCodeInfo' } },
-                virt_text_pos = 'overlay',
-                virt_text_win_col = view_width - 1,
+                end_row = wraps and row + 1 or nil, end_col = wraps and 0 or #line,
+                hl_group = 'RendermarkCode', hl_eol = wraps or nil, strict = false,
             })
         end
         -- Right edge: 'inline', not 'eol', which leaves a gap column at line end.
@@ -485,9 +506,10 @@ local function render_code(buf, node, first, last, cur, view_width)
         if cur == fence then
             paint_row(fence, line) -- keep the source editable under the cursor
         else
-            mark(buf, fence, 0, { end_col = #line, conceal = '' })
-            mark(buf, fence, 0, {
-                virt_text = M.code_bar(width, label, indent_w),
+            local start, lead = row_geom(line)
+            mark(buf, fence, start, { end_col = #line, conceal = '' })
+            mark(buf, fence, start, {
+                virt_text = M.code_bar(width, label, lead),
                 virt_text_pos = 'overlay',
             })
         end
@@ -501,15 +523,18 @@ local function render_code(buf, node, first, last, cur, view_width)
             paint_row(row, line)
         end
     end
-    return r1, r2
+    return r1, r2, c1
 end
 
--- Quote markers from raw text: the grammar marks only the first line.
-local function render_quote(buf, row, line)
-    local prefix = line:match('^%s*>[%s>]*')
+-- Quote markers from raw text: the grammar marks only the first line. `limit`
+-- keeps a '>' that belongs to quoted code literal.
+local function render_quote(buf, row, line, limit, cur, wrap_width)
+    local prefix = line:sub(1, limit or -1):match('^%s*>[%s>]*')
     if not prefix then
         return
     end
+    -- The conceal draws the first screen row, the overlay repeats it on wrapped ones.
+    local wraps = row ~= cur and (dw(line) >= wrap_width or line:lower():find('<br', 1, true))
     for i = 1, #prefix do
         if prefix:sub(i, i) == '>' then
             mark(buf, row, i - 1, {
@@ -517,12 +542,19 @@ local function render_quote(buf, row, line)
                 conceal = config.quote,
                 hl_group = 'RendermarkQuote',
             })
+            if wraps then
+                mark(buf, row, i - 1, {
+                    virt_text = { { config.quote, 'RendermarkQuote' } },
+                    virt_text_pos = 'overlay',
+                    virt_text_repeat_linebreak = true,
+                })
+            end
         end
     end
 end
 
 -- Decorate rows [first, last). `cursor_row` is 1-based.
-function M.render_range(buf, first, last, rule_width, cursor_row)
+function M.render_range(buf, first, last, rule_width, cursor_row, target_ns, wrap_width)
     local q = get_query()
     if not q then
         return
@@ -538,7 +570,8 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
     end
 
     local cur = cursor_row and cursor_row - 1
-    local verbatim = {}
+    local verbatim, quote_limit = {}, {}
+    ns = target_ns or base_ns
     clip_first, clip_last = first, last
     for id, node in q:iter_captures(tree:root(), buf, first, last) do
         local name = q.captures[id]
@@ -554,17 +587,25 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
                 })
             end
         elseif name == 'underline' then
-            local row = node:range()
-            if row ~= cur then mark(buf, row, 0, { end_row = row + 1, conceal_lines = '' }) end
+            -- Drawn as a rule: hiding the row would shift the text below it
+            -- whenever the cursor passes.
+            local row, col = node:range()
+            local line = line_at(buf, row) or ''
+            if row ~= cur and row < clip_last then
+                mark(buf, row, col, {
+                    virt_text = M.rule_chunks(dw(vim.trim(line:sub(col + 1)))),
+                    virt_text_pos = 'overlay',
+                })
+            end
         elseif name == 'rule' then
             local row = node:range()
             if row ~= cur then render_rule(buf, node, rule_width) end
         elseif name == 'item' then
             render_list_item(buf, node, cur)
         elseif name == 'code' then
-            local r1, r2 = render_code(buf, node, first, last, cur, rule_width)
+            local r1, r2, col = render_code(buf, node, first, last, cur, rule_width)
             for row = r1, r2 do
-                verbatim[row] = true
+                if col and col > 0 then quote_limit[row] = col else verbatim[row] = true end
             end
         elseif name == 'verbatim' or name == 'metadata' or name == 'html' then
             -- Literal rows: a leading '>' is not a quote.
@@ -581,7 +622,7 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
         if not verbatim[row] then
             local line = line_at(buf, row)
             if line then
-                render_quote(buf, row, line)
+                render_quote(buf, row, line, quote_limit[row], cur, wrap_width or rule_width)
             end
         end
     end
@@ -589,8 +630,8 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
 end
 
 -- Rows [first, last), default all.
-function M.clear(buf, first, last)
-    vim.api.nvim_buf_clear_namespace(buf, ns, first or 0, last or -1)
+function M.clear(buf, first, last, target_ns)
+    vim.api.nvim_buf_clear_namespace(buf, target_ns or base_ns, first or 0, last or -1)
 end
 
 local function define_highlights()
