@@ -55,7 +55,7 @@ local code_query -- lazy treesitter query: code blocks
 local function get_code_query()
     if code_query == nil then
         local ok, q = pcall(vim.treesitter.query.parse, 'markdown',
-            '[(fenced_code_block) (indented_code_block)] @cb')
+            '[(fenced_code_block) (indented_code_block) (minus_metadata)] @cb')
         code_query = ok and q or false
     end
     return code_query or nil
@@ -101,9 +101,6 @@ end
 
 -- Visible { first, last } ranges (0-based, half-open) with closed folds removed.
 local function visible_segments(win, topline, botline)
-    if botline - topline < vim.api.nvim_win_get_height(win) then
-        return { { math.max(topline - 1, 0), botline } }
-    end
     return vim.api.nvim_win_call(win, function()
         local segs, lnum = {}, topline
         while lnum <= botline do
@@ -122,7 +119,7 @@ local function visible_segments(win, topline, botline)
 end
 
 -- Decorate one visible range [first, last).
-local function render_range(buf, first, last, width, cursor_row, images_active)
+local function render_range(win, buf, first, last, width, cursor_row, images_active)
     -- Full parse so a partly visible table keeps its node range; captures stay in range.
     local in_code, in_table, tables = {}, {}, {}
     local inline = {} -- row -> flattened inline highlight/conceal runs
@@ -157,7 +154,14 @@ local function render_range(buf, first, last, width, cursor_row, images_active)
     end
 
     for _, t in ipairs(tables) do
-        table_render.render_table(buf, t[1], t[2], width, cursor_row, inline, config, ns, t[3])
+        local folded = vim.api.nvim_win_call(win, function()
+            local rows = {}
+            for row = t[1], t[2] do
+                rows[row] = vim.fn.foldclosed(row + 1) ~= -1
+            end
+            return rows
+        end)
+        table_render.render_table(buf, t[1], t[2], width, cursor_row, inline, config, ns, t[3], folded)
     end
 
     -- rendermark.image lays out image-link lines itself.
@@ -196,6 +200,22 @@ local function render_range(buf, first, last, width, cursor_row, images_active)
                         end
                         slice_chunks(chunks, text, inline[lnum],
                             r.spans[k][1], r.spans[k][2])
+                        if text:find('\t', 1, true) then
+                            local col = 0
+                            for _, chunk in ipairs(chunks) do
+                                local expanded, start = {}, 1
+                                for tab in chunk[1]:gmatch('()\t') do
+                                    local before = chunk[1]:sub(start, tab - 1)
+                                    col = col + vim.fn.strdisplaywidth(before, col)
+                                    local spaces = vim.fn.strdisplaywidth('\t', col)
+                                    expanded[#expanded + 1] = before .. string.rep(' ', spaces)
+                                    col, start = col + spaces, tab + 1
+                                end
+                                local tail = chunk[1]:sub(start)
+                                col = col + vim.fn.strdisplaywidth(tail, col)
+                                if start > 1 then chunk[1] = table.concat(expanded) .. tail end
+                            end
+                        end
                         if #chunks == 0 then
                             chunks[1] = { '' }
                         end
@@ -351,12 +371,12 @@ function M.refresh(win, after_edit)
         or vim.api.nvim_win_get_cursor(win)[1]
     -- Keep the line above topline decorated so Ctrl-Y scrolls one row at a time.
     local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
-    html.refresh(buf, cursor_row - 1, segs)
-    -- Decorations first: collect_deco snapshots them for line widths.
     local rule_width = vim.api.nvim_win_get_width(win) - info.textoff
+    html.refresh(buf, cursor_row - 1, segs, rule_width)
+    -- Decorations first: collect_deco snapshots them for line widths.
     paint_deco(buf, segs, rule_width, cursor_row)
     for _, seg in ipairs(segs) do
-        render_range(buf, seg[1], seg[2], width, cursor_row, images_active)
+        render_range(win, buf, seg[1], seg[2], width, cursor_row, images_active)
     end
     remember(win, buf, view_key(win, buf, info, images_active), segs, cursor_row)
     win_settled[win] = true
@@ -406,6 +426,16 @@ local function refresh_cursor(win)
         return M.refresh(win, true)
     end
     local segs = visible_segments(win, math.max(1, info.topline - 1), info.botline)
+    local next_row = math.max(0, info.topline - 2)
+    for _, seg in ipairs(segs) do
+        for row = next_row, seg[1] - 1 do
+            if last.covered[row] then return M.refresh(win) end
+        end
+        next_row = seg[2]
+    end
+    for row = next_row, info.botline - 1 do
+        if last.covered[row] then return M.refresh(win) end
+    end
     if foreign_sig(buf, segs) ~= last.foreign then
         return M.refresh(win)
     end
@@ -439,8 +469,8 @@ local function refresh_cursor(win)
     end
 
     local before = images_active and layout_sig(buf, ranges)
-    html.refresh(buf, cursor_row - 1, segs)
     local rule_width = vim.api.nvim_win_get_width(win) - info.textoff
+    html.refresh(buf, cursor_row - 1, segs, rule_width)
     for _, r in ipairs(ranges) do
         vim.api.nvim_buf_clear_namespace(buf, ns, r[1], r[2])
         deco.clear(buf, r[1], r[2])
@@ -448,7 +478,7 @@ local function refresh_cursor(win)
     end
     local width = text_width(win, info)
     for _, r in ipairs(ranges) do
-        render_range(buf, r[1], r[2], width, cursor_row, images_active)
+        render_range(win, buf, r[1], r[2], width, cursor_row, images_active)
         for row = r[1], r[2] - 1 do last.covered[row] = true end
     end
     last.cursor = cursor_row

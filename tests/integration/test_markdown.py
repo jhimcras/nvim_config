@@ -67,6 +67,82 @@ class Markdown(TmuxCase):
         self.wait_screen('▎ │ H1')
         self.assertRegex(self.screen(), r'▎ │\s+A\s+│\s+B\s+│')
 
+    def test_thematic_break_render_and_cursor_source(self):
+        self.file('rule.md', 'top\n\n' + '- ' * 130 + '\n\nbottom\n')
+        self.command('edit rule.md')
+        self.keys('G')
+        self.wait_screen('────────')
+        self.assertNotIn('- - -', self.screen())
+        self.keys('3', 'G')
+        self.wait_screen('- - -')
+        self.assertNotIn('────────', self.screen())
+
+    def test_za_preserves_native_fold_priority_and_error(self):
+        self.file('details.md', 'top\n\n<details open>\n<summary>S</summary>\n\nf1\nf2\nf3\n\n</details>\n\nend\n')
+        self.command('edit details.md')
+        self.keys('6', 'G', 'z', 'f', '2', 'j')
+        self.wait_lua('return vim.fn.foldclosed(6)', 6)
+        self.keys('z', 'a')
+        self.wait_lua('return vim.fn.foldclosed(6)', -1)
+        self.wait_screen('f3')
+        self.keys('g', 'g', 'z', 'a')
+        self.wait_screen('E490:')
+        self.assertNotIn('stack traceback', self.screen())
+        self.assertEqual('E490: No fold found', self.lua('local message = vim.v.errmsg; vim.v.errmsg = ""; return message'))
+
+    def test_closed_fold_suppresses_table_overlay(self):
+        self.file('fold.md', 'top\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nafter\n')
+        self.command('edit fold.md')
+        self.wait_screen('│ a │ b │')
+        self.keys('3', 'G', 'z', 'f', '2', 'j', 'g', 'g')
+        self.wait_lua('return vim.fn.foldclosed(3)', 3)
+        self.wait_screen('| a | b |')
+        self.assertNotIn('│ a │ b │', self.screen())
+
+    def test_gi_reveals_last_insert_in_closed_details(self):
+        self.file('details.md', 'top\n\n<details>\n<summary>S</summary>\nbeta\n</details>\n\nend\n')
+        self.command('edit details.md')
+        self.keys('3', 'G', 'z', 'a', '5', 'G', 'A', 'x', 'Escape')
+        self.wait_screen('betax')
+        self.keys('3', 'G', 'z', 'a', 'G', 'g', 'i', 'Z', 'Z', 'Escape')
+        self.wait_screen('betaxZZ')
+        self.assertEqual('<details>', self.lua('return vim.fn.getline(3)'))
+
+    def test_open_line_reveals_details_before_inserting(self):
+        self.file('details.md', 'top\n\n<details>\n<summary>S</summary>\nbeta\n</details>\n\nend\n')
+        self.command('edit details.md')
+        self.wait_screen('▶ S')
+        self.keys('3', 'G', 'o', 'X', 'Escape')
+        self.wait_screen('beta')
+        self.assertEqual('X', self.lua('return vim.fn.getline(4)'))
+
+    def test_long_code_line_shows_truncation(self):
+        self.file('code.md', '```lua\n' + 'x' * 180 + 'END\n```\n\nafter\n')
+        self.command('edit code.md')
+        self.keys('G')
+        self.wait_screen('xxx…')
+
+    def test_long_details_title_wraps_to_continuation_rows(self):
+        self.file('details.md', 'top\n\n<details>\n<summary>' + 'long ' * 40
+                  + 'SUMMARY_END</summary>\nbody\n</details>\n\nend\n')
+        self.command('edit details.md')
+        self.keys('G')
+        self.wait_screen('SUMMARY_END')
+        self.assertIn('▶ long', self.screen())
+
+    def test_fold_commands_open_and_close_details(self):
+        self.file('details.md', 'top\n\n<details>\n<summary>S</summary>\nfirst\n</details>\n\n'
+                  '<details>\n<summary>T</summary>\nsecond\n</details>\n\nend\n')
+        self.command('edit details.md')
+        self.keys('3', 'G', 'z', 'o')
+        self.wait_screen('first')
+        self.keys('z', 'c')
+        self.wait_screen('▶ S')
+        self.assertNotIn('first', self.screen())
+        self.keys('z', 'R')
+        self.wait_screen('second')
+        self.assertIn('first', self.screen())
+
     def test_markdown_does_not_start_an_lsp_client(self):
         # core excludes external LSP processes even when the host has mdloom.
         self.file('plain.md', '# title\n\ntext\n')

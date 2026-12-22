@@ -1,6 +1,7 @@
 -- HTML subset in Markdown. <details> state lives in extmarks so it survives edits above.
 local M = {}
 local html_tokens = require('nvim_config.rendermark.html_tokens')
+local wrap_text = require('nvim_config.rendermark.wrap.text')
 
 local ns = vim.api.nvim_create_namespace('rendermark_html')
 local state_ns = vim.api.nvim_create_namespace('rendermark_html_state')
@@ -25,13 +26,13 @@ local function source_rows(buf, lines, has_backticks)
     local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
     if ok and parser then
         local ok_query, query = pcall(vim.treesitter.query.parse, 'markdown',
-            '[(fenced_code_block) (indented_code_block)] @code (pipe_table) @table')
+            '[(fenced_code_block) (indented_code_block) (minus_metadata)] @literal (pipe_table) @table')
         local trees = parser:parse()
         if ok_query and trees and trees[1] then
             for id, node in query:iter_captures(trees[1]:root(), buf) do
                 local first, _, last, col = node:range()
                 if col == 0 then last = last - 1 end
-                if query.captures[id] == 'code' then
+                if query.captures[id] == 'literal' then
                     for row = first, last do skip[row] = true end
                 else
                     local finish = first + 1
@@ -108,7 +109,10 @@ local function scan(buf, lines, old)
             if top and top.summary_start and not top.summary_end then
                 top.summary_parts[#top.summary_parts + 1] = line
             end
-            local first_content = line:find('%S')
+            local quote = line:match('^%s*>[%s>]*') or ''
+            local content = line:sub(#quote + 1)
+            local list = content:match('^%s*[-*+]%s+') or content:match('^%s*%d+[.)]%s+') or ''
+            local first_content = #quote + #list + (content:sub(#list + 1):find('%S') or 1)
             for _, token in ipairs(tokens) do
                 top = stack[#stack]
                 if styles[token.name] then
@@ -297,7 +301,7 @@ function M.reuse_prose(buf, row, tick, segments)
     return true
 end
 
-function M.refresh(buf, cursor_row, segments)
+function M.refresh(buf, cursor_row, segments, width)
     if buf == 0 then buf = vim.api.nvim_get_current_buf() end
     local cache = buffers[buf]
     local tick = vim.api.nvim_buf_get_changedtick(buf)
@@ -319,7 +323,9 @@ function M.refresh(buf, cursor_row, segments)
             segments[#segments + 1] = { math.max(0, info.topline - 2), info.botline }
         end
     end
-    local same_view = vim.deep_equal(segments, cache.segments)
+    local win = vim.api.nvim_get_current_win()
+    width = width or vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff
+    local same_view = width == cache.width and vim.deep_equal(segments, cache.segments)
     if cache.painted and same_view and cursor_row ~= cache.cursor_row
         and not cache.br_rows[cursor_row] and not cache.br_rows[cache.cursor_row] then
         cache.cursor_row = cursor_row
@@ -356,6 +362,17 @@ function M.refresh(buf, cursor_row, segments)
             local block = cache.starts[row]
             if block then
                 local label = block.expanded and '▼' or ('▶ ' .. summary_text(block))
+                if not block.expanded then
+                    local layout = wrap_text.wrap_line(label, width, math.max(1, width - 2), 2)
+                    if layout.first_end_byte then
+                        label = label:sub(1, layout.first_end_byte)
+                        local rows = {}
+                        for _, continuation in ipairs(layout.lines) do
+                            rows[#rows + 1] = { { continuation, 'RendermarkHtmlDetails' } }
+                        end
+                        put(buf, row, 0, { virt_lines = rows })
+                    end
+                end
                 if block.first == block.last and block.expanded then
                     conceal_token(buf, row, block.opener)
                     put(buf, row, 0, {
@@ -398,6 +415,7 @@ function M.refresh(buf, cursor_row, segments)
     cache.br_rows = br_rows
     cache.table_breaks = table_breaks
     cache.cursor_row = cursor_row
+    cache.width = width
     cache.painted = true
 end
 
@@ -423,10 +441,9 @@ function M.is_hidden(buf, row)
     return cache and cache.hidden and cache.hidden[row] or false
 end
 
-local function reveal_search(win)
+local function reveal_row(win, row)
     local buf = vim.api.nvim_win_get_buf(win)
     local cache = buffers[buf]
-    local row = vim.api.nvim_win_get_cursor(win)[1] - 1
     if not cache or not cache.hidden[row] then return end
     for _, block in ipairs(cache.blocks) do
         if row > block.first and row <= block.last then block.expanded = true end
@@ -457,7 +474,7 @@ function M.skip_hidden(win, previous)
     end
     if not cache.hidden[row] then return false end
     if searching[win] then
-        reveal_search(win)
+        reveal_row(win, row)
         return false
     end
     for _, block in ipairs(cache.blocks) do
@@ -480,7 +497,7 @@ function M.clear(buf)
     if buffers[buf] then buffers[buf].painted = false end
 end
 
-function M.toggle()
+local function set_details(expanded, all)
     if vim.wo.diff then return false end
     local buf = vim.api.nvim_get_current_buf()
     local ft = vim.bo[buf].filetype
@@ -489,20 +506,36 @@ function M.toggle()
     local row = vim.api.nvim_win_get_cursor(0)[1] - 1
     M.refresh(buf, row)
     local cache = buffers[buf]
+    local changed = false
     for i = #cache.blocks, 1, -1 do
         local block = cache.blocks[i]
-        if row >= block.first and row <= block.last then
-            block.expanded = not block.expanded
-            cache.painted = false
-            M.refresh(buf, row)
-            vim.api.nvim_exec_autocmds('User', {
-                pattern = 'MarkdownDetailsChanged', modeline = false,
-                data = { buf = buf, win = vim.api.nvim_get_current_win() },
-            })
-            return true
+        if all or row >= block.first and row <= block.last then
+            local state = expanded
+            if state == nil then state = not block.expanded end
+            if block.expanded ~= state then
+                block.expanded = state
+                changed = true
+                if not state and row ~= block.first then
+                    row = block.first
+                    vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+                end
+            end
+            if not all then break end
         end
     end
-    return false
+    if changed then
+        cache.painted = false
+        M.refresh(buf, row)
+        vim.api.nvim_exec_autocmds('User', {
+            pattern = 'MarkdownDetailsChanged', modeline = false,
+            data = { buf = buf, win = vim.api.nvim_get_current_win() },
+        })
+    end
+    return changed
+end
+
+function M.toggle()
+    return set_details()
 end
 
 function M.setup()
@@ -530,16 +563,46 @@ function M.setup()
             searching[win] = true
             vim.schedule(function()
                 searching[win] = nil
-                if vim.api.nvim_win_is_valid(win) then reveal_search(win) end
+                if vim.api.nvim_win_is_valid(win) then
+                    reveal_row(win, vim.api.nvim_win_get_cursor(win)[1] - 1)
+                end
             end)
         end,
     })
     vim.api.nvim_create_autocmd('FileType', {
         group = group, pattern = { 'markdown', 'markdown.mdx' },
         callback = function(args)
+            vim.keymap.set('n', 'gi', function()
+                if not vim.wo.diff and vim.b.markdown_visual_wrap ~= false then
+                    local row = vim.api.nvim_buf_get_mark(args.buf, '.')[1]
+                    if row > 0 then reveal_row(vim.api.nvim_get_current_win(), row - 1) end
+                end
+                vim.api.nvim_feedkeys(vim.v.count1 .. 'gi', 'ni', false)
+            end, { buffer = args.buf, desc = 'Insert at the last insertion position' })
+            vim.keymap.set('n', 'o', function()
+                if not vim.wo.diff and vim.b.markdown_visual_wrap ~= false then
+                    local win = vim.api.nvim_get_current_win()
+                    reveal_row(win, vim.api.nvim_win_get_cursor(win)[1])
+                end
+                vim.api.nvim_feedkeys(vim.v.count1 .. 'o', 'ni', false)
+            end, { buffer = args.buf, desc = 'Insert below the current line' })
+            local function fold(keys)
+                local ok, err = pcall(vim.cmd.normal, { vim.v.count1 .. keys, bang = true })
+                if not ok then vim.api.nvim_err_writeln(err:match('E%d+:.*') or err) end
+            end
             vim.keymap.set('n', 'za', function()
-                if not M.toggle() then vim.cmd('normal! za') end
+                if vim.fn.foldclosed('.') ~= -1 or not M.toggle() then fold('za') end
             end, { buffer = args.buf, desc = 'Toggle Markdown details or fold' })
+            vim.keymap.set('n', 'zo', function()
+                if vim.fn.foldclosed('.') ~= -1 or not set_details(true) then fold('zo') end
+            end, { buffer = args.buf, desc = 'Open Markdown details or fold' })
+            vim.keymap.set('n', 'zc', function()
+                if vim.fn.foldclosed('.') ~= -1 or not set_details(false) then fold('zc') end
+            end, { buffer = args.buf, desc = 'Close Markdown details or fold' })
+            vim.keymap.set('n', 'zR', function()
+                fold('zR')
+                set_details(true, true)
+            end, { buffer = args.buf, desc = 'Open all Markdown details and folds' })
         end,
     })
 end

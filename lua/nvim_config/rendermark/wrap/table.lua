@@ -291,7 +291,8 @@ end
 
 -- Render a pipe table as a boxed grid: source rows are overlaid, borders and
 -- continuations are virt_lines. The cursor row stays raw.
-function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config, ns, starts)
+function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config, ns, starts, folded)
+    folded = folded or {}
     local lines = vim.api.nvim_buf_get_lines(buf, t_start, t_end + 1, false)
     if #lines < 2 then
         return
@@ -503,8 +504,10 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
     end
 
     -- Header: top border above, content overlaid, continuations below.
-    vlines(t_start, { { hl_chunk(top, 'RendermarkTableBorder') } }, true)
-    if t_start + 1 ~= cursor_lnum then
+    if not folded[t_start] then
+        vlines(t_start, { { hl_chunk(top, 'RendermarkTableBorder') } }, true)
+    end
+    if not folded[t_start] and t_start + 1 ~= cursor_lnum then
         local block = row_block(header, t_start)
         overlay(t_start, block[1])
         local cont = {}
@@ -516,7 +519,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
 
     -- Delimiter row: separator, or bottom border if there is no data.
     local d_lnum = t_start + 1
-    if d_lnum + 1 ~= cursor_lnum then
+    if not folded[d_lnum] and d_lnum + 1 ~= cursor_lnum then
         overlay(d_lnum, { hl_chunk(#data > 0 and sep or bot, 'RendermarkTableBorder') })
     end
 
@@ -524,7 +527,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
     for i, cells in ipairs(data) do
         local lnum0 = t_start + 1 + i
         local below = (i == #data) and bot or sep
-        if lnum0 + 1 ~= cursor_lnum then
+        if not folded[lnum0] and lnum0 + 1 ~= cursor_lnum then
             local block = row_block(cells, lnum0)
             overlay(lnum0, block[1])
             local rest = {}
@@ -533,7 +536,7 @@ function M.render_table(buf, t_start, t_end, avail, cursor_lnum, inline, config,
             end
             rest[#rest + 1] = { hl_chunk(below, 'RendermarkTableBorder') }
             vlines(lnum0, rest, false)
-        else
+        elseif not folded[lnum0] then
             vlines(lnum0, { { hl_chunk(below, 'RendermarkTableBorder') } }, false)
         end
     end

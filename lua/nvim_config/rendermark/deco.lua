@@ -124,6 +124,7 @@ local function get_query()
             (fenced_code_block) @code
             (indented_code_block) @verbatim
             (html_block) @html
+            (minus_metadata) @metadata
             (list_item) @item
         ]])
         deco_query = ok and q or false
@@ -267,9 +268,10 @@ end
 
 -- Standalone thematic break.
 local function render_rule(buf, node, rule_width)
-    local row = node:range()
-    -- An overlay covers the '---'; no conceal needed.
-    mark(buf, row, 0, {
+    local row, col = node:range()
+    local line = line_at(buf, row) or ''
+    mark(buf, row, col, { end_col = #line, conceal = '' })
+    mark(buf, row, col, {
         virt_text = M.rule_chunks(rule_width),
         virt_text_pos = 'overlay',
     })
@@ -341,14 +343,25 @@ local function render_list_item(buf, node, cur)
     local c_s = m_s + off - 1
     local box_end = c_s
 
+    local unordered = marker:type():match('^list_marker_[mps]') ~= nil
+    local b_s, b_e
     if box then
-        -- '- [ ] ' -> '<glyph> '.
-        local _, b_s, _, b_e = box:range()
+        local _
+        _, b_s, _, b_e = box:range()
+    else
+        local state = line:sub(m_e + 1):match('^%[([ xX])%]%s*$')
+        if state then
+            b_s, b_e, checked = m_e, m_e + 3, state ~= ' '
+        end
+    end
+
+    if b_s then
+        -- Keep ordered markers visible beside the glyph.
         local glyph = checked and config.checkbox.checked or config.checkbox.unchecked
         local hl = checked and 'RendermarkChecked' or 'RendermarkUnchecked'
         local head = vim.fn.strcharpart(glyph, 0, 1)
         box_end = b_e
-        mark(buf, row, c_s, { end_col = m_e, conceal = '' })
+        if unordered then mark(buf, row, c_s, { end_col = m_e, conceal = '' }) end
         mark(buf, row, b_s, { end_col = b_e, conceal = head, hl_group = hl })
         -- Rest of the glyph is drawn after the box.
         local pad = glyph:sub(#head + 1)
@@ -359,7 +372,7 @@ local function render_list_item(buf, node, cur)
                 virt_text_pos = 'inline',
             })
         end
-    elseif marker:type():match('^list_marker_[mps]') then
+    elseif unordered then
         -- '- ' -> '<bullet> ' (ordered lists left alone).
         local glyph = bullet_for(list_depth(node))
         if glyph then
@@ -398,7 +411,7 @@ local function render_list_item(buf, node, cur)
 end
 
 -- Returns the block's row span. `cur` is the 0-based cursor row, or nil.
-local function render_code(buf, node, first, last, cur)
+local function render_code(buf, node, first, last, cur, view_width)
     local r1, c1, r2, c2 = node:range()
     if c2 == 0 then
         r2 = r2 - 1
@@ -433,10 +446,6 @@ local function render_code(buf, node, first, last, cur)
         local _, lead, text_w = row_geom(line)
         widths[#widths + 1] = lead + text_w
     end
-    if #widths == 0 then
-        -- Nothing to anchor a bar to.
-        return r1, r2
-    end
     local width = M.code_width(widths, lang and dw(lang) or 0)
 
     -- One row of the background rectangle.
@@ -451,6 +460,13 @@ local function render_code(buf, node, first, last, cur)
         end
         if #line > start then
             mark(buf, row, start, { end_col = #line, hl_group = 'RendermarkCode' })
+        end
+        if row ~= cur and indent_w + pad + lead + text_w > view_width then
+            mark(buf, row, start, {
+                virt_text = { { '…', 'RendermarkCodeInfo' } },
+                virt_text_pos = 'overlay',
+                virt_text_win_col = view_width - 1,
+            })
         end
         -- Right edge: 'inline', not 'eol', which leaves a gap column at line end.
         local fill = width - pad - lead - text_w
@@ -541,18 +557,19 @@ function M.render_range(buf, first, last, rule_width, cursor_row)
             local row = node:range()
             if row ~= cur then mark(buf, row, 0, { end_row = row + 1, conceal_lines = '' }) end
         elseif name == 'rule' then
-            render_rule(buf, node, rule_width)
+            local row = node:range()
+            if row ~= cur then render_rule(buf, node, rule_width) end
         elseif name == 'item' then
             render_list_item(buf, node, cur)
         elseif name == 'code' then
-            local r1, r2 = render_code(buf, node, first, last, cur)
+            local r1, r2 = render_code(buf, node, first, last, cur, rule_width)
             for row = r1, r2 do
                 verbatim[row] = true
             end
-        elseif name == 'verbatim' or name == 'html' then
+        elseif name == 'verbatim' or name == 'metadata' or name == 'html' then
             -- Literal rows: a leading '>' is not a quote.
             local r1, c1, r2, c2 = node:range()
-            if name == 'verbatim' or (line_at(buf, r1) or ''):sub(c1 + 1):match('^%s*<!%-%-') then
+            if name ~= 'html' or (line_at(buf, r1) or ''):sub(c1 + 1):match('^%s*<!%-%-') then
                 for row = math.max(r1, first), math.min(c2 == 0 and r2 - 1 or r2, last - 1) do
                     verbatim[row] = true
                 end

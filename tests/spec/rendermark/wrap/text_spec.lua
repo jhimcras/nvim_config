@@ -1,6 +1,15 @@
 local text = require('nvim_config.rendermark.wrap.text')
 
 describe('rendermark/wrap/text.lua display and byte coordinates', function()
+    it('indents a quoted list continuation to the item body', function()
+        assert.equals(4, text.compute_indent('> - item'))
+    end)
+
+    it('counts tabs from the current display column', function()
+        local result = text.wrap_line('ab\tab\tab end', 10, 10, 0)
+        assert.equals(5, result.first_end_byte)
+    end)
+
     it('wraps Korean glyphs by display width but reports UTF-8 byte spans', function()
         assert.are.same({ first_end_byte = 6, lines = { '  다라', '  마' },
             spans = { { 6, 12 }, { 12, 15 } } }, text.wrap_line('가나다라마', 4, 4, 2))

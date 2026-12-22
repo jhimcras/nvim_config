@@ -209,6 +209,41 @@ describe('deco rendering', function()
         assert.equals(win_width, vim.fn.strdisplaywidth(d.virt_text[1][1]))
     end)
 
+    it('preserves ordered task markers while rendering their checkbox glyphs', function()
+        render({ '1. [ ] first', '2. [x] second', 'tail' })
+        for row = 0, 1 do
+            assert.is_nil(find(row, function(_, col) return col == 0 end))
+            assert.is_truthy(find(row, function(d, col) return col == 3 and d.conceal ~= nil end))
+        end
+    end)
+
+    it('renders checkbox glyphs for empty tasks', function()
+        render({ '- [ ]', '- [x]', '', 'tail' })
+        for row = 0, 1 do
+            assert.is_truthy(find(row, function(d, col) return col == 2 and d.conceal ~= nil end))
+        end
+    end)
+
+    it('leaves a YAML block scalar quote literal', function()
+        render({ '---', 'desc: |', '  > literal text', '---', '', 'tail' })
+        assert.is_nil(find(2, function(d) return d.hl_group == 'RendermarkQuote' end))
+    end)
+
+    it('draws the language bar for an empty fence', function()
+        render({ '```lua', '```', '', 'tail' })
+        local top = find(0, function(d) return d.virt_text_pos == 'overlay' end)
+        assert.equals('lua', top.virt_text[2][1])
+    end)
+
+    it('conceals the entire long thematic break and restores it under the cursor', function()
+        local rule = string.rep('- ', 120)
+        render({ 'prose', '', rule, 'tail' })
+        local hidden = find(2, function(d) return d.conceal == '' end)
+        assert.equals(#rule, hidden.end_col)
+        render({ 'prose', '', rule, 'tail' }, 3)
+        assert.same({}, marks_on(2))
+    end)
+
     it('collapses "- [ ] " to a glyph plus the surviving space', function()
         render({ '- [ ] todo', '- [x] done', 'tail' })
         -- the list marker goes entirely...

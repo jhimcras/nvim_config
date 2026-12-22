@@ -9,12 +9,14 @@ end
 -- Hanging indent (display columns) for continuation rows.
 -- `render` (optional) gives deco's drawn widths: { checkbox, heading }.
 function M.compute_indent(text, render)
-    local marker = vim.fn.matchstr(text, list_pat)
+    local quote = text:match('^%s*>[%s>]*') or ''
+    local marker = vim.fn.matchstr(text:sub(#quote + 1), list_pat)
     if marker ~= '' then
         if render and render.checkbox and marker:match('%[.%]%s*$') then
-            return M.dw(marker:match('^%s*')) + render.checkbox
+            local kept = marker:match('^(%s*%d+[.)]%s+)') or marker:match('^%s*')
+            return M.dw(quote .. kept) + render.checkbox
         end
-        return M.dw(marker)
+        return M.dw(quote .. marker)
     end
     local hashes = text:match('^%s*(#+)%s+')
     if hashes then
@@ -23,8 +25,7 @@ function M.compute_indent(text, render)
         end
         return M.dw(text:match('^%s*#+%s+'))
     end
-    local quote = text:match('^%s*>[%s>]*')
-    if quote then
+    if quote ~= '' then
         return M.dw(quote)
     end
     return M.dw(text:match('^%s*') or '')
@@ -152,12 +153,13 @@ function M.slice_chunks(out, line, runs, sb, eb, base_hl)
     end
 end
 
-function M.wrap_indices(items, width1, widthN)
+function M.wrap_indices(items, width1, widthN, indent)
     local ranges = {}
     local line_start = 1
     local cur_w = 0
     local last_space = nil
     local budget = width1
+    local start_col = 0
 
     local function push(stop_exclusive)
         local e = stop_exclusive - 1
@@ -173,7 +175,8 @@ function M.wrap_indices(items, width1, widthN)
         if it.sp then
             last_space = i
         end
-        if cur_w + it.w > budget and i > line_start then
+        local width = it.tab and it.w + vim.fn.strdisplaywidth('\t', start_col + cur_w + it.w) or it.w
+        if cur_w + width > budget and i > line_start then
             local stop, next_start
             if last_space and last_space >= line_start then
                 stop = last_space
@@ -187,12 +190,13 @@ function M.wrap_indices(items, width1, widthN)
             end
             push(stop)
             budget = widthN
+            start_col = indent or 0
             line_start = next_start
             last_space = nil
             cur_w = 0
             i = next_start
         else
-            cur_w = cur_w + it.w
+            cur_w = cur_w + width
             i = i + 1
         end
     end
@@ -214,9 +218,6 @@ end
 -- char_items aware of conceal `runs` and virt_text `inserts` ({ b, w }).
 -- Every char is kept, so indices still align with byte_at.
 function M.conceal_items(chars, byte_at, runs, inserts)
-    if not runs and not inserts then
-        return M.char_items(chars)
-    end
     local insert_at = {}
     if inserts then
         for _, ins in ipairs(inserts) do
@@ -228,13 +229,15 @@ function M.conceal_items(chars, byte_at, runs, inserts)
     local emitted = {}
     for i, c in ipairs(chars) do
         local b = byte_at[i]
-        local w = M.dw(c)
+        local tab = c == '\t'
+        local w = tab and 0 or M.dw(c)
         if runs then
             while ri <= #runs and runs[ri].e <= b do
                 ri = ri + 1
             end
             local r = runs[ri]
             if r and b >= r.s then
+                if r.conceal ~= nil then tab = false end
                 if r.conceal == '' then
                     w = 0
                 elseif r.conceal then
@@ -247,7 +250,7 @@ function M.conceal_items(chars, byte_at, runs, inserts)
                 end
             end
         end
-        items[i] = { w = w + (insert_at[b] or 0), sp = c:match('%s') ~= nil }
+        items[i] = { w = w + (insert_at[b] or 0), sp = c:match('%s') ~= nil, tab = tab or nil }
     end
     return items
 end
@@ -266,7 +269,7 @@ function M.wrap_line(text, width1, widthN, indent, runs, inserts)
     end
     byte_at[#chars + 1] = acc
 
-    local ranges = M.wrap_indices(M.conceal_items(chars, byte_at, runs, inserts), width1, widthN)
+    local ranges = M.wrap_indices(M.conceal_items(chars, byte_at, runs, inserts), width1, widthN, indent)
     if #ranges < 2 then
         return { first_end_byte = nil, lines = {}, spans = {} }
     end

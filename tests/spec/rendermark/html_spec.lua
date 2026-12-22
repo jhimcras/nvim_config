@@ -38,6 +38,25 @@ describe('rendermark HTML', function()
         assert.equals('▼', vim.trim(has(0, function(d) return d.virt_text_pos == 'overlay' end).virt_text[1][1]))
     end)
 
+    it('collapses and toggles details in quotes and list items', function()
+        render({ '> <details>', '> <summary>Quote</summary>', '> inside', '> </details>', '',
+            '- <details>', '  <summary>List</summary>', '  inside', '  </details>', '', 'tail' })
+        for _, opener in ipairs({ 0, 5 }) do
+            assert.is_truthy(has(opener, function(d) return d.virt_text_pos == 'overlay' end))
+            assert.is_true(html.is_hidden(0, opener + 2))
+            vim.api.nvim_win_set_cursor(0, { opener + 1, 0 })
+            assert.is_true(html.toggle())
+            assert.is_false(html.is_hidden(0, opener + 2))
+        end
+    end)
+
+    it('returns the cursor to the summary when collapsing from the body', function()
+        render({ '<details open>', '<summary>Notes</summary>', 'body', '</details>', 'after' }, 3)
+        assert.is_true(html.toggle())
+        assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+        assert.is_true(html.is_hidden(0, 2))
+    end)
+
     it('keeps an opened block expanded after inserting lines above it', function()
         render({ '<details>', '<summary>Notes</summary>', 'body', '</details>' })
         vim.api.nvim_win_set_cursor(0, { 1, 0 })
