@@ -216,8 +216,8 @@ Markdown 버퍼의 기본 키맵은 다음과 같다(leader 뒤 키).
 | ce / cE | CodeExport / CodeExportAll |
 
 전역 기본값 `render_on_open=false`와 달리 이 저장소 init.lua는 true로 설정한다.
-보이는 전역 PlantUML 블록 중 캐시가 없는 항목을 렌더한다. 렌더된 이미지는 rendermark가
-`diagrams`/`request_live` 공급 API로 받아 소스 자리에 그린다(PlantUML 실행은 rendermark가 아니라 coderunner가 한다).
+보이는 전역 PlantUML·Mermaid 블록 중 캐시가 없는 항목을 렌더한다(Mermaid는 PATH의 `mmdc`가 필요하다). 렌더된 이미지는 rendermark가
+`diagrams`/`request_live` 공급 API로 받아 소스 자리에 그린다(도구 실행은 rendermark가 아니라 coderunner가 한다).
 
 ## 워크스페이스 설정과 이전 예시
 

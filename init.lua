@@ -38,6 +38,8 @@ require'nvim_config.coderunner'.setup{
     renderers = {
         plantuml = { match = { 'plantuml', 'puml' }, formats = { 'png', 'svg' },
             input = 'stdin', output = 'stdout', cmd = plantuml_cmd() },
+        mermaid = { match = { 'mermaid' }, ext = 'mmd', formats = { 'png', 'svg' },
+            cmd = { 'mmdc', '-i', '{file}', '-o', '{output}' } },
     },
 }
 require'nvim_config.rendermark'.setup{

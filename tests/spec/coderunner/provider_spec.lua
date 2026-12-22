@@ -65,6 +65,12 @@ describe('coderunner provider', function()
         assert.equals('failed', item().status); assert.equals('first', item().error)
         assert.equals(path, item().path); assert.is_true(item().stale)
     end)
+    it('skips leading blank lines in the failure message', function()
+        setup({ match = { 'dot' }, formats = { 'png' }, cmd = { vim.v.progpath, '-u', 'NONE', '-i', 'NONE', '-l',
+            H.write(root .. '/fail.lua', "io.stderr:write('\\nfirst\\nsecond\\n'); os.exit(1)") } })
+        provider.request_live(buf, 1); ready()
+        assert.equals('failed', item().status); assert.equals('first', item().error)
+    end)
     it('never prompts or executes an unloaded workspace configuration', function()
         H.write(root .. '/.coderunner.lua', "error('must not execute')")
         local secure = vim.secure.read

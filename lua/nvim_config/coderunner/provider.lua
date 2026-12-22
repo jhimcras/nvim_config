@@ -21,7 +21,7 @@ function M.diagrams(buf)
             items[#items + 1] = { start_row = block.start_row, end_row = block.end_row,
                 key = block.key, lang = block.lang, path = found.path, format = found.format,
                 stale = found.stale == true, status = found.status,
-                error = found.error and found.error:match('^[^\r\n]*') }
+                error = found.error and found.error:match('[^\r\n]+') }
         end
     end
     return items
