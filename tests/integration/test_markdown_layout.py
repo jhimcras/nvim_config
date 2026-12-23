@@ -2,10 +2,11 @@
 
 import os
 import re
+import shutil
 import time
 from unittest import mock
 
-from tmux_case import TmuxCase
+from tmux_case import ROOT, TmuxCase
 
 DETAILS = ('top\n\n<details>\n<summary>S</summary>\nalpha one\n\nbeta two\n\ngamma\n</details>\n\n'
            'after one\nafter two\n\nend\n')
@@ -396,3 +397,24 @@ class MarkdownLayout(TmuxCase):
     def test_paragraph_delete_treats_details_as_one_piece(self):
         self.show(DETAILS, 50, 16, '2G', 'd}')
         self.assertEqual(['top', '', 'after one', 'after two', '', 'end'], self.buffer())
+
+    def test_closing_the_source_window_closes_its_diagram_preview(self):
+        self.file('keep.txt', 'KEEP FILE\n')
+        self.file('case.md', 'Start\n```plantuml\n@startuml\nAlice -> Bob\n@enduml\n```\nAfter\n')
+        shutil.copy(ROOT / 'tests/manual/rendermark_manual_assets/rm_green.png', self.project / 'image.png')
+        self.command('edit keep.txt')
+        self.command('leftabove vsplit case.md')
+        self.command('lua local im = require("nvim_config.rendermark.image"); '
+                     'im.setup({diagram={preview={mode="split"}}}); '
+                     'im.set_diagram_source({items=function(b) '
+                     'if vim.api.nvim_buf_get_lines(b, 0, 1, false)[1] ~= "Start" then return {} end; '
+                     'return {{start_row=1, end_row=5, key="d", lang="plantuml", status="ready", '
+                     'path=vim.fn.fnamemodify("image.png", ":p")}} end})')
+        self.keys('3', 'G')
+        self.wait_lua('return vim.fn.winnr("$")', 3)
+        self.command('close', wait=False)
+        self.wait_lua('return vim.tbl_map(function(w) return vim.fn.bufname(vim.api.nvim_win_get_buf(w)) end, '
+                      'vim.api.nvim_list_wins())', ['keep.txt'])
+        self.keys('x')
+        self.wait_lua('return vim.api.nvim_get_current_line()', 'EEP FILE')
+        self.assertEqual('', self.lua('return vim.api.nvim_exec2("messages", {output=true}).output'))

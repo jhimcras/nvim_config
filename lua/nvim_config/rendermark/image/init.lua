@@ -390,9 +390,21 @@ function M._init()
     M.send_images()
   end, { desc = 'Toggle the diagram preview' })
 
+  -- BufEnter while a window closes: the layout is locked (E1312), so a preview
+  -- cannot be closed there. The sync queued by WinClosed does it instead.
+  local window_closing = false
+  vim.api.nvim_create_autocmd('WinClosed', {
+    group = autocmd_group,
+    callback = function()
+      window_closing = true
+      vim.schedule(function() window_closing = false end)
+    end,
+  })
   vim.api.nvim_create_autocmd(
     { 'BufEnter', 'BufReadPost', 'FileType' },
-    { group = autocmd_group, callback = function() M.send_images() end })
+    { group = autocmd_group, callback = function()
+      if not window_closing then M.send_images() end
+    end })
 
   -- The wiki name index watches no files: a visit or a save marks it stale.
   vim.api.nvim_create_autocmd({ 'BufEnter', 'BufWritePost' }, {
