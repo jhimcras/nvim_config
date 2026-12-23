@@ -61,7 +61,9 @@ local function definition(line)
   local label = line:sub(start + 1, close - 1)
   if label:sub(1, 1) == '^' or not label:find('%S') then return nil end
   local rest = vim.trim(line:sub(close + 2))
-  local dest, tail = rest:match('^<([^>]*)>(.*)$')
+  local dest, tail
+  local finish = rest:sub(1, 1) == '<' and M.closing(rest, 2, '>')
+  if finish then dest, tail = rest:sub(2, finish - 1), rest:sub(finish + 1) end
   if not dest then dest, tail = rest:match('^(%S+)(.*)$') end
   if not dest or dest == '' then return nil end
   if tail ~= '' then
@@ -112,6 +114,51 @@ local function index_inline(parser, buf, lines, index)
   end)
 end
 
+-- `<img …>` tags that start on `row` or below in the same block and span several
+-- lines. Quote markers inside the block are not part of the tag.
+local function index_img_tags(root, lines, row, index, seen)
+  local col = lines[row + 1]:find('<', 1, true) - 1
+  local node = root:named_descendant_for_range(row, col, row, col + 1)
+  while node and node:type() ~= 'paragraph' and node:type() ~= 'html_block' do node = node:parent() end
+  if not node or seen[node:id()] then return end
+  seen[node:id()] = true
+  local first, start, last, finish = node:range()
+  if finish == 0 then last = last - 1 end
+  local _, quotes = lines[first + 1]:sub(1, start):gsub('>', '')
+  local parts, offsets, size = {}, {}, 0
+  for r = first, last do
+    local line, from = lines[r + 1], 1
+    for _ = 1, quotes do from = line:match('^%s*> ?()', from) or from end
+    parts[#parts + 1] = line:sub(from)
+    offsets[#offsets + 1] = { row = r, first = size + 1, stripped = from - 1 }
+    size = size + #line - from + 2
+  end
+  local function position(byte)
+    for i = #offsets, 1, -1 do
+      local o = offsets[i]
+      if byte >= o.first then return o.row, byte - o.first + o.stripped end
+    end
+  end
+  local scan = require('nvim_config.rendermark.image.scan')
+  for _, link in ipairs(scan.img_tags(table.concat(parts, '\n'), node:type() == 'paragraph')) do
+    local first_row, first_col = position(link[1])
+    local last_row, last_col = position(link[2])
+    if first_row < last_row then
+      index.continuations[first_row] = {
+        col = first_col, end_row = last_row, end_col = last_col + 1, src = link[3], meta = link[5],
+        -- The picture may cover all rows of the tag unless text follows it.
+        span = not lines[last_row + 1]:find('%S', last_col + 2) and last_row - first_row + 1 or nil,
+      }
+      -- Attribute text is not Markdown. The opening `<` stays scannable.
+      for r = first_row, last_row do
+        local spans = index.protected[r] or {}
+        spans[#spans + 1] = { r == first_row and first_col + 2 or 1, r == last_row and last_col + 1 or #lines[r + 1] }
+        index.protected[r] = spans
+      end
+    end
+  end
+end
+
 local function document_syntax(buf, lines, index)
   local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
   if not ok or not parser then return nil end
@@ -160,10 +207,17 @@ local function document_syntax(buf, lines, index)
       break
     end
   end
+  local open_img_tag, seen = require('nvim_config.rendermark.image.scan').open_img_tag, {}
+  for i, line in ipairs(lines) do
+    if open_img_tag(line) and not M.in_fence(index, i - 1) then
+      index_img_tags(tree:root(), lines, i - 1, index, seen)
+    end
+  end
   return defs
 end
 
 local function build(buf, tick)
+  local open_img_tag = require('nvim_config.rendermark.image.scan').open_img_tag
   local index = { tick = tick, fences = {}, defs = {}, html_rows = {}, protected = {}, continuations = {} }
   local ok, lines = pcall(vim.api.nvim_buf_get_lines, buf, 0, -1, false)
   if not ok then return index end
@@ -187,6 +241,7 @@ local function build(buf, tick)
         needs_parser = line:find('<!--', 1, true) or (line:find('<', 1, true) and line:find('<[pP][rR][eE][%s>]'))
           or line:find('`', 1, true) or line:find('~~~', 1, true)
           or (has_image and (line:find('^    ') or line:find('^ *	') or line:find('%]%[[^%]]*$')))
+          or open_img_tag(line)
           or line:find('^%s*>.*%]:') or line:find('^ ? ? ?%[.*%]:%s*$')
       end
       if line:find(']:', 1, true) then
@@ -224,6 +279,16 @@ function M.get(buf)
   cached = build(buf, tick)
   cache[buf] = cached
   return cached
+end
+
+-- The image spanning several lines that holds the position: its first row and
+-- column, or nil.
+function M.continuation_start(index, row, col)
+  for first, item in pairs(index.continuations) do
+    if row > first and (row < item.end_row or (row == item.end_row and col < item.end_col)) then
+      return first, item.col
+    end
+  end
 end
 
 -- Whether 0-based `row` lies on or between the fence lines of a code block.

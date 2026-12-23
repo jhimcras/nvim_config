@@ -241,7 +241,7 @@ local function get_image_anchor_sig()
         for i, line in ipairs(lines) do
           local row = start_row + i - 1
           local key = tostring(buf) .. ':' .. tostring(row)
-          if image_scan.line_has_image_link(line, buf) then
+          if #image_scan.row_image_links(buf, row, line) > 0 then
             if not seen[key] then
               seen[key] = true
               parts[#parts + 1] = key .. '=' .. M.image_anchor_extmark_sig(buf, row, row + 1)

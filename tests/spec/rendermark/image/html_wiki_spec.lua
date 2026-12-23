@@ -217,9 +217,54 @@ describe('HTML and wiki images in a document', function()
       assert.equals(4, found[1].row)
     end)
 
-    it('does not see a tag split over several lines (the scan is per line)', function()
+    it('reads a tag split over several lines in paragraphs, HTML blocks and quotes', function()
+      open({
+        'text <img', '  src="pic.png"', '  alt="![x](pic.png)" width="100"> after <img src="pic.png">', '',
+        '<p align="center">', '  <img alt="a > b"', '    src="pic.png"', '  />', '</p>', '',
+        '> <img', '>   src="pic.png">',
+      })
+      local found = collect()
+      assert.same({ 0, 2, 5, 10 }, vim.tbl_map(function(item) return item.row end, found))
+      for _, item in ipairs(found) do
+        assert.equals(dir .. '/docs/pic.png', item.path)
+        assert.is_nil(item.error)
+      end
+      assert.same({ 5, 9 }, { found[1].byte_col, found[1].byte_end_col })
+      assert.equals(100, found[1].native_width)
+      assert.same({ 2, #'  alt="![x](pic.png)" width="100">' },
+        { found[1].continuation.end_row, found[1].continuation.end_col })
+      assert.same({ 7, 4 }, { found[3].continuation.end_row, found[3].continuation.end_col })
+      assert.same({ 11, #'>   src="pic.png">' }, { found[4].continuation.end_row, found[4].continuation.end_col })
+    end)
+
+    it('ignores a multi-line tag in code, comments and <pre>, or one that its block ends', function()
+      local tag = { '<img', '  src="pic.png">' }
+      for _, wrap in ipairs({
+        { { '```html' }, { '```' } }, { { '<!--' }, { '-->' } }, { { 'text <!--' }, { '-->' } },
+        { { '<div>', '<!--' }, { '-->', '</div>' } }, { { '<pre>' }, { '</pre>' } }, { { 'text `' }, { '`' } },
+      }) do
+        open(vim.iter({ wrap[1], tag, wrap[2] }):flatten():totable())
+        assert.same({}, collect(), wrap[1][#wrap[1]])
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
+      open({ '    <img', '      src="pic.png">' })
+      assert.same({}, collect())
+      vim.api.nvim_buf_delete(buf, { force = true })
+      open({ '<img', '', '  src="pic.png">' })
+      assert.same({}, collect())
+      vim.api.nvim_buf_delete(buf, { force = true })
+      -- A `>` that starts a line opens a block quote and ends the paragraph.
       open({ '<img', '  src="pic.png"', '>' })
       assert.same({}, collect())
+    end)
+
+    it('counts a multi-line tag as an exported image under a diagram block', function()
+      local H = require('tests.spec.rendermark.image.helpers')
+      open({ '```plantuml', 'a -> b', '```', '', '<img', '  src="pic.png">' })
+      image.set_diagram_source(H.fence_source({ status = 'ready', path = dir .. '/docs/pic.png' }))
+      local hide = image.diagram_exported_below(buf, image.diagram_items(buf)[1])
+      image.clear_diagram_source()
+      assert.is_true(hide)
     end)
 
     it('is an image link for wrap and as an exported image under a diagram block', function()

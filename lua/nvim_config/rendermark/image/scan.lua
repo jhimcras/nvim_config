@@ -210,7 +210,7 @@ end
 -- pattern alone tries a match at every byte.
 local function has_image_candidate(text)
   return text:find('![', 1, true) ~= nil
-    or (text:find('<', 1, true) ~= nil and text:find('<[iI][mM][gG][%s/>]') ~= nil)
+    or (text:find('<', 1, true) ~= nil and (text:find('<[iI][mM][gG][%s/>]') or text:find('<[iI][mM][gG]$')) ~= nil)
 end
 
 M.has_image_candidate = has_image_candidate
@@ -340,6 +340,20 @@ local function html_links(text, links, spans)
   end
 end
 
+-- `<img>` links of a whole block, whose lines are joined with newlines.
+function M.img_tags(text, inline)
+  local links = {}
+  html_links(text, links, inline and code_spans(text) or {})
+  return links
+end
+
+-- Whether the last `<img` of a line does not close on it.
+function M.open_img_tag(line)
+  if not line:find('<', 1, true) then return false end
+  local after = line:match('.*<[iI][mM][gG]()%f[%s/>%z]')
+  return after ~= nil and html_tag(line, after) == nil
+end
+
 -- Protect link destinations and titles, while allowing images in link text.
 local function link_destinations(text, spans)
   local at = 1
@@ -369,6 +383,9 @@ local function find_image_links(text, defs, protected, continuation)
   local spans = code_spans(text)
   for _, span in ipairs(protected or {}) do spans[#spans + 1] = span end
   html_links(text, links, spans)
+  if continuation and continuation.src then
+    links[#links + 1] = { continuation.col + 1, #text, continuation.src, nil, continuation.meta, continuation }
+  end
   if text:find('![', 1, true) then
     if text:find('](', 1, true) then link_destinations(text, spans) end
     if text:find('![[', 1, true) then wiki_links(text, links) end
@@ -472,6 +489,7 @@ function M.scan_markdown_image_text(deps, buf, row0, text, result, opts)
           byte_col = s - 1,
           byte_end_col = e,
           continuation = link[6],
+          source_span_height = link[6] and link[6].span,
         }
       end
       if link[4] then extra.ref_label = link[4] end
@@ -482,6 +500,14 @@ function M.scan_markdown_image_text(deps, buf, row0, text, result, opts)
         failure ~= 'pending' and failure or nil)
     end
   end
+end
+
+-- Image links of buffer line `row`, including one that continues on later lines.
+function M.row_image_links(buf, row, text)
+  if not has_image_candidate(text) then return {} end
+  -- Index the document only for a link that is open at the end of the line.
+  local index = (M.open_img_tag(text) or text:find('%]%[[^%]]*$')) and docindex.get(buf)
+  return find_image_links(text, M.buf_defs(buf), index and index.protected[row], index and index.continuations[row])
 end
 
 -- `buf` lets `![ref]` forms count when the document defines the label.

@@ -350,6 +350,21 @@ describe('collecting markdown images', function()
       end
     end)
 
+    it('unescapes a > in an angle-bracket definition, with or without a title', function()
+      write(dir .. '/a>b.png', PNG)
+      open({ '![x][one] ![y][two]', '', [=[[one]: <a\>b.png>]=], [=[[two]: <a\>b.png> "Title"]=] })
+      local found = image.collect_markdown_images(buf, 0, 1)
+      assert.equals(2, #found)
+      -- A comment makes the document parser read the definitions.
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { '', '<!-- note -->' })
+      vim.list_extend(found, image.collect_markdown_images(buf, 0, 1))
+      assert.equals(4, #found)
+      for _, item in ipairs(found) do
+        assert.equals(dir .. '/a>b.png', item.path)
+        assert.is_nil(item.error)
+      end
+    end)
+
     it('ignores definitions inside comments, pre blocks and multi-line code spans', function()
       open({
         '![a][comment] ![b][pre] ![c][code]', '',

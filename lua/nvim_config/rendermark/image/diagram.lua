@@ -71,7 +71,7 @@ function Module.new(M, state)
       while lines[i] and not lines[i]:match('^%s*$')
           and not lines[i]:match('^%s*```') and not lines[i]:match('^%s*~~~') do
         if scan.has_image_candidate(lines[i]) then
-          vim.list_extend(links, scan.find_image_links(lines[i], scan.buf_defs(buf)))
+          vim.list_extend(links, scan.row_image_links(buf, first + i - 1, lines[i]))
         end
         i = i + 1
       end

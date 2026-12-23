@@ -319,6 +319,71 @@ class Markdown(TmuxCase):
                          list(map(list, results['m.txt'])))
         self.assertEqual(results['m.txt'], results['m.md'])
 
+    def open_stub_images(self, picture, source):
+        (self.project / picture).write_bytes(b'\x89PNG\r\n\x1a\n' + bytes(8)
+                                             + (120).to_bytes(4, 'big') + (120).to_bytes(4, 'big'))
+        self.file('image.md', source)
+        self.command("lua vim.g.rendermark_img_stub=true; require('nvim_config.rendermark.image').setup({})")
+        self.command('edit image.md')
+        self.keys('G')
+
+    def wait_boxes(self, count):
+        deadline = time.monotonic() + self.timeout
+        while self.screen().count('- img:') != count or self.screen().count('+----------+') != count:
+            if time.monotonic() > deadline:
+                self.fail(f'Expected {count} image boxes:\n{self.screen()}')
+            time.sleep(0.05)
+
+    def test_multiline_img_tag_draws_the_same_box_as_a_single_line_tag(self):
+        source = '<img\n  src="blue.png"\n  alt="Blue">\n\n<img src="blue.png" alt="Blue">\n\nEND\n'
+        self.open_stub_images('blue.png', source)
+        self.wait_boxes(2)
+        self.assertNotIn('src=', self.screen())
+        rows = [line for line in self.screen().splitlines() if 'img: blu' in line or '+----------+' in line]
+        self.assertEqual(4, len(rows))
+        self.assertEqual(rows[0][6:], rows[2][6:])
+        self.command('RendermarkImageOpen')
+        self.assertEqual(1, self.lua("return #vim.api.nvim_list_tabpages()"))
+        self.command('2')
+        self.wait_screen('src="blue.png"')
+        self.command('RendermarkImageOpen')
+        self.wait_lua("return #vim.api.nvim_list_tabpages()", 2)
+        self.keys('q')
+        self.wait_lua("return #vim.api.nvim_list_tabpages()", 1)
+        # Breaking the source name and restoring it follows the edit.
+        self.command('2s/src/xrc/')
+        self.keys('G')
+        self.wait_boxes(1)
+        self.command('2s/xrc/src/')
+        self.keys('G')
+        self.wait_boxes(2)
+        self.assertEqual(source.splitlines(), self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+
+    def test_multiline_img_tag_scrolls_like_a_single_line_tag(self):
+        tail = ''.join(f'\nline {i}\n' for i in range(60))
+        views = []
+        for tag in ('<img\n  src="blue.png"\n  alt="Blue">\n', '<img src="blue.png" alt="Blue">\n'):
+            self.open_stub_images('blue.png', 'top\n\n' + tag + tail)
+            self.command('edit! | set nonumber norelativenumber')
+            self.keys('g', 'g', '/', 'l', 'i', 'n', 'e', 'Space', '5', 'Enter')
+            self.wait_boxes(1)
+            self.command('nohlsearch')
+            views.append([])
+            for key in ['C-e'] * 10 + ['C-y'] * 10:
+                before = self.lua('return vim.fn.winsaveview()')
+                self.keys(key)
+                self.wait_lua('local v=vim.fn.winsaveview() return v.topline ~= %d or v.topfill ~= %d'
+                              % (before['topline'], before['topfill']), True)
+                self.lua('vim.cmd.redraw() return true')
+                time.sleep(0.1)
+                views[-1].append(self.screen().splitlines()[1:34])
+        self.assertEqual(views[1], views[0])
+
+    def test_escaped_angle_bracket_in_a_reference_definition_finds_the_image(self):
+        self.open_stub_images('a>b.png', '![Test][ref]\n\n[ref]: <a\\>b.png>\n\n![Inline](<a\\>b.png>)\n\n'
+                                         '![Encoded][encoded]\n\n[encoded]: <a%3Eb.png>\n\nEND\n')
+        self.wait_boxes(3)
+
     def test_table_wrap_checkbox_and_read_mode_render_without_editing_source(self):
         source = ("# Heading\n\n- [ ] task\n\n"
                   "| Name | Value |\n| --- | --- |\n| 한글 | content |\n\n"

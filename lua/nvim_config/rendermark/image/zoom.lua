@@ -85,15 +85,20 @@ function Module.new(M, state)
     end
 
     if not is_markdown(buf) then return nil, 'no image under the cursor' end
+    local index = docindex.get(buf)
+    local first_row, first_col = docindex.continuation_start(index, row, col)
+    if first_row then row, col = first_row, first_col end
     local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
-    if not scan.has_image_candidate(line) or docindex.in_fence(docindex.get(buf), row) then
+    if not scan.has_image_candidate(line) or docindex.in_fence(index, row) then
       return nil, 'no image under the cursor'
     end
 
     local items = {}
-    M.scan_markdown_image_text(buf, row, line, items, { base_col = 0 })
+    M.scan_markdown_image_text(buf, row, line, items, {
+      base_col = 0, protected = index.protected[row], continuation = index.continuations[row],
+    })
     if #items == 0 then
-      if #scan.find_image_links(line, scan.buf_defs(buf)) > 0 then
+      if #scan.row_image_links(buf, row, line) > 0 then
         return nil, 'no local image under the cursor (remote, or a wiki name still being searched)'
       end
       return nil, 'no image under the cursor'
@@ -106,7 +111,7 @@ function Module.new(M, state)
       if not best_dist or dist < best_dist then best, best_dist = image, dist end
     end
     if best_dist ~= 0 then
-      for _, link in ipairs(scan.find_image_links(line, scan.buf_defs(buf))) do
+      for _, link in ipairs(scan.row_image_links(buf, row, line)) do
         if col >= link[1] - 1 and col < link[2] then
           return nil, 'no local image under the cursor (remote, or a wiki name still being searched)'
         end

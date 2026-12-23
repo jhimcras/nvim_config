@@ -381,7 +381,19 @@ function Module.new(M, state)
       -- Conceal the link text (text-layout lines conceal the first row).
       if not image.virtual and image.byte_col then
         local continuation = image.continuation
-        if not text_layout or continuation then
+        if continuation and continuation.src then
+          -- The picture covers the rows of an <img> tag like a diagram block.
+          -- Drop only rows below a picture shorter than the tag: a dropped row
+          -- under virt_lines would make them scroll away as one step.
+          image_conceals[payload_buf] = image_conceals[payload_buf] or {}
+          local conceals = image_conceals[payload_buf]
+          local rows = vim.api.nvim_buf_get_lines(payload_buf, image.row + 1, continuation.end_row + 1, false)
+          for li, line in ipairs(rows) do
+            local r = image.row + li
+            conceals[#conceals + 1] = continuation.span and li >= virt_h and { row = r, hide_line = true }
+              or { row = r, col = 0, end_col = r == continuation.end_row and continuation.end_col or #line }
+          end
+        elseif not text_layout or continuation then
           image_conceals[payload_buf] = image_conceals[payload_buf] or {}
           image_conceals[payload_buf][#image_conceals[payload_buf] + 1] = {
             row = text_layout and image.row + 1 or image.row,
