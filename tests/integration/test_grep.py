@@ -111,10 +111,10 @@ class Grep(TmuxCase):
         self.command("Lfilter /keep/")
         self.wait_lua("return #vim.fn.getloclist(0)", 2)
         self.wait_screen("Search: needle → keep")
-        self.assertNotIn("needle drop beta", self.screen())
+        self.assertNotIn("main.txt|2 col 1| needle drop beta", self.screen())
         self.command("lolder")
         self.wait_lua("return #vim.fn.getloclist(0)", 3)
-        self.wait_screen("needle drop beta")
+        self.wait_screen("main.txt|2 col 1| needle drop beta")
         self.assertNotIn("Search: needle →", self.screen())
         self.assertEqual(owner, self.lua("return vim.fn.getloclist(0, {filewinid=0}).filewinid"))
         self.assertEqual(self.lua(f"return vim.w[{owner}].loclist_tag"),
