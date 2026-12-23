@@ -31,3 +31,13 @@ class MarkdownCheckbox(TmuxCase):
         self.wait_lua("return vim.fn.mode() == 'V' and vim.fn.line('.') == 2", True)
         self.keys('C-Space')
         self.assert_tasks('x')
+
+    def test_list_shaped_text_in_an_html_comment_is_left_unchanged(self):
+        self.file('case.md', '<!--\n- example\n-->\n\nEND\n')
+        self.command('edit case.md')
+        self.command('2')
+        self.keys('C-Space')
+        self.command('5')
+        self.assertEqual(['<!--', '- example', '-->', '', 'END'],
+                         self.lua('return vim.api.nvim_buf_get_lines(0, 0, -1, false)'))
+        self.assertFalse(self.lua('return vim.bo.modified'))

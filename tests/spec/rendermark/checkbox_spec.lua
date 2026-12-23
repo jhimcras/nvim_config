@@ -59,6 +59,18 @@ describe('rendermark/checkbox.lua list edits', function()
             toggle({ '---', 'tags:', '- alpha', '---', '', '- item' }))
     end)
 
+    it('leaves HTML comments untouched while toggling the lists around them', function()
+        assert.are.same({ '- [ ] item', '  <!--', '  - nested', '', '  - [ ] task', '  -->', '- [ ] after' },
+            toggle({ '- item', '  <!--', '  - nested', '', '  - [ ] task', '  -->', '- after' }))
+        assert.are.same({ '> <!--', '> - quoted', '> -->', '> - [ ] after' },
+            toggle({ '> <!--', '> - quoted', '> -->', '> - after' }))
+    end)
+
+    it('leaves only the comment part of another HTML block untouched', function()
+        assert.are.same({ '<details title="<!--">', '- [ ] before', '<!--', '- hidden', '-->', '- [ ] after', '</details>' },
+            toggle({ '<details title="<!--">', '- before', '<!--', '- hidden', '-->', '- after', '</details>' }))
+    end)
+
     it('preserves single-character custom checkbox states', function()
         local lines = { '- [-] cancelled', '- [?] question', '- [✓] done' }
         assert.are.same(lines, toggle(lines))
