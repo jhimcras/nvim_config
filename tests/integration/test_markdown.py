@@ -417,5 +417,4 @@ class Markdown(TmuxCase):
             self.assertEqual(f"| {row - 2:04d} | {value}X | Sensor A | Reviewed |",
                              self.lua(f"return vim.api.nvim_buf_get_lines(0, {row - 1}, {row}, false)[1]"))
         durations.sort()
-        # Under 'wrap' Neovim 0.13 parses the visible conceals before it draws.
-        self.assertLess(durations[1], 300, durations)
+        self.assertLess(durations[1], 100, durations)
