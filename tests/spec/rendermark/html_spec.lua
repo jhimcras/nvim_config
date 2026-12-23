@@ -195,6 +195,19 @@ describe('rendermark HTML', function()
         assert.same({ 0, 9, 23, 37 }, hidden)
     end)
 
+    it('keeps the state of blocks that open on one row after an edit above', function()
+        render({ '<details><summary>Outer</summary><details><summary>Inner</summary>', 'body', '</details>',
+            '</details>', '', 'tail' }, 1)
+        assert.equals('▶ Outer', vim.trim(label(0).virt_text[1][1]))
+        assert.is_true(html.toggle())
+        assert.is_true(html.is_hidden(0, 1))
+        assert.is_false(html.is_hidden(0, 3))
+        vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'inserted' })
+        html.refresh(0, 6)
+        assert.is_true(html.is_hidden(0, 2))
+        assert.is_false(html.is_hidden(0, 4))
+    end)
+
     it('splits only br elements and preserves Markdown code and link display in the tail', function()
         assert.same({ 'start', 'A<br>B', 'Label<br-widget>tail' },
             shown({ 'start<br class="a>b">`A<br>B`<br id="x">[Label](notes.md)<br-widget>tail', 'end' }))

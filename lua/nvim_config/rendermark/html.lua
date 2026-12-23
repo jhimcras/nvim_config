@@ -87,6 +87,12 @@ local function source_rows(buf, lines, has_backticks)
     return skip, tables, inline_code
 end
 
+-- Append to the list of blocks at a row.
+local function add_at(rows, row, block)
+    rows[row] = rows[row] or {}
+    table.insert(rows[row], block)
+end
+
 local function scan(buf, lines, old)
     local has_html, has_backticks
     for _, line in ipairs(lines) do
@@ -141,10 +147,13 @@ local function scan(buf, lines, old)
                 elseif token.name == 'details' and not result.tables[row] then
                     if not token.close and (token.first == first_content or top and top.first == row) then
                         local open = html_tokens.has_attribute(token.attrs, 'open')
-                        local prior = old[row]
+                        local prior = table.remove(old[row] or {}, 1)
                         local block = {
                             first = row, opener = token, source_open = open, expanded = open,
                             summary_parts = {},
+                            col = token.first == first_content and 0 or token.first - 1,
+                            -- The enclosing block, when it opens on this row too.
+                            parent = top and top.first == row and top or nil,
                         }
                         if prior and prior.source_open == open then block.expanded = prior.expanded end
                         stack[#stack + 1] = block
@@ -175,8 +184,8 @@ local function scan(buf, lines, old)
     for _, block in ipairs(result.blocks) do
         if block.last then
             complete[#complete + 1] = block
-            result.starts[block.first] = block
-            result.ends[block.last] = block
+            add_at(result.starts, block.first, block)
+            add_at(result.ends, block.last, block)
             if block.summary_end then
                 block.summary_open.summary_block = block
                 block.summary_close.summary_block = block
@@ -187,33 +196,63 @@ local function scan(buf, lines, old)
     return result
 end
 
+-- Previous blocks per row, in document order.
 local function prior_state(buf, records)
     local old, by_id = {}, {}
     for _, block in ipairs(records or {}) do by_id[block.id] = block end
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, state_ns, 0, -1, {})) do
-        old[mark[2]] = by_id[mark[1]]
+        if by_id[mark[1]] then add_at(old, mark[2], by_id[mark[1]]) end
+    end
+    for _, blocks in pairs(old) do
+        table.sort(blocks, function(a, b) return a.id < b.id end)
     end
     return old
+end
+
+-- False for a block inside a collapsed one that opens on the same row.
+local function is_shown(block)
+    local parent = block.parent
+    while parent do
+        if parent.last and not parent.expanded then return false end
+        parent = parent.parent
+    end
+    return true
+end
+
+-- True when byte `col` (1-based) of `row` belongs to a collapsed block opening there.
+local function in_collapsed(cache, row, col)
+    for _, block in ipairs(cache.starts[row] or {}) do
+        if not block.expanded and col >= block.opener.first
+            and (block.last > row or col <= block.closer.last) then return true end
+    end
+    return false
 end
 
 local function conceal_token(buf, row, token)
     put(buf, row, token.first - 1, { end_col = token.last, conceal = '' })
 end
 
-local function draw_inline(buf, row, data, in_table)
+local function draw_inline(buf, row, data, cache)
+    local in_table = cache.tables[row]
     for first, last in pairs(data.repaired or {}) do
-        put(buf, row, first - 1, { end_col = last, conceal = '' })
+        if not in_collapsed(cache, row, first) then put(buf, row, first - 1, { end_col = last, conceal = '' }) end
     end
     for _, token in ipairs(data.tokens) do
         local tag = token.name
-        if tag == 'br' and not token.close or styles[tag] or in_table and (tag == 'details' or tag == 'summary') then
+        if in_collapsed(cache, row, token.first) then
+            -- The label stands for it.
+        elseif token.summary_block then
+            if token.summary_block.expanded then conceal_token(buf, row, token) end
+        elseif tag == 'br' and not token.close or styles[tag] or in_table and (tag == 'details' or tag == 'summary') then
             conceal_token(buf, row, token)
         end
     end
     for _, span in ipairs(data.styles) do
-        put(buf, row, span[1], {
-            end_col = span[2], hl_group = span[3], hl_mode = 'combine', priority = 210,
-        })
+        if not in_collapsed(cache, row, span[1] + 1) then
+            put(buf, row, span[1], {
+                end_col = span[2], hl_group = span[3], hl_mode = 'combine', priority = 210,
+            })
+        end
     end
 end
 
@@ -290,8 +329,8 @@ local function sync(buf)
     return cache
 end
 
--- The collapsed label replaces the opener; the cursor row keeps its source and
--- shows the label after it.
+-- The collapsed label replaces the part of the block on its first row; the cursor
+-- row keeps its source and shows the label after it.
 local function draw_label(buf, row, line, block, width, on_cursor)
     local one_row = block.first == block.last
     if on_cursor then
@@ -299,15 +338,24 @@ local function draw_label(buf, row, line, block, width, on_cursor)
             put(buf, row, #line, {
                 virt_text = { { ' ▶ ' .. summary_text(block), 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline',
             })
+        elseif one_row then
+            conceal_token(buf, row, block.opener)
         end
         return
     end
-    if one_row and block.expanded then
-        put(buf, row, 0, { virt_text = { { '▼ ', 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline' })
+    local gap = line:sub(block.col, block.col):match('%S') and ' ' or ''
+    if block.expanded then
+        put(buf, row, one_row and block.opener.first - 1 or block.col, { end_col = block.opener.last, conceal = '' })
+        put(buf, row, block.col, {
+            virt_text = { { gap .. (one_row and '▼ ' or '▼'), 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline',
+        })
         return
     end
-    local label = block.expanded and '▼' or ('▶ ' .. summary_text(block))
-    if not block.expanded then
+    local label = '▶ ' .. summary_text(block)
+    local replaced = one_row and block.closer.last or #line
+    -- Virtual rows would separate a wrapped label from other text on its row.
+    if block.col == 0 and not line:find('%S', replaced + 1) then
+        replaced = #line
         local layout = wrap_text.wrap_line(label, width, math.max(1, width - 2), 2)
         if layout.first_end_byte then
             label = label:sub(1, layout.first_end_byte)
@@ -318,9 +366,8 @@ local function draw_label(buf, row, line, block, width, on_cursor)
             put(buf, row, 0, { virt_lines = rows })
         end
     end
-    local replaced = one_row and #line or block.opener.last
-    put(buf, row, 0, { end_col = replaced, conceal = '' })
-    put(buf, row, 0, { virt_text = { { label, 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline' })
+    put(buf, row, block.col, { end_col = replaced, conceal = '' })
+    put(buf, row, block.col, { virt_text = { { gap .. label, 'RendermarkHtmlDetails' } }, virt_text_pos = 'inline' })
 end
 
 -- Paint rows of `segments` for one window; `target_ns` is its namespace.
@@ -355,20 +402,15 @@ function M.refresh(buf, cursor_row, segments, width, target_ns)
     for row in pairs(visible) do
         local line = cache.lines[row + 1]
         if not cache.hidden[row] and not cache.skip[row] then
-            local block = cache.starts[row]
-            if block then
-                draw_label(buf, row, line, block, width, row == cursor_row)
-                if block.expanded and block.first == block.last then conceal_token(buf, row, block.opener) end
+            for _, block in ipairs(cache.starts[row] or {}) do
+                if is_shown(block) then draw_label(buf, row, line, block, width, row == cursor_row) end
             end
-            local closer = cache.ends[row]
-            if closer and closer.expanded then conceal_token(buf, row, closer.closer) end
-            local data = cache.rows[row]
-            if data and not (block and not block.expanded and block.first == block.last) then
-                draw_inline(buf, row, data, cache.tables[row])
-                for _, token in ipairs(data.tokens) do
-                    if token.summary_block and token.summary_block.expanded then conceal_token(buf, row, token) end
+            for _, block in ipairs(cache.ends[row] or {}) do
+                if block.expanded and not in_collapsed(cache, row, block.closer.first) then
+                    conceal_token(buf, row, block.closer)
                 end
             end
+            if cache.rows[row] then draw_inline(buf, row, cache.rows[row], cache) end
         end
     end
     cache.views[target_ns] = {
@@ -419,7 +461,9 @@ function M.breaks(buf, row)
     local cache = buffers[buf]
     local data = cache and cache.rows[row]
     if not data or cache.tables[row] or cache.skip[row] or cache.hidden[row] then return nil end
-    return br_tokens(data.tokens)
+    return br_tokens(vim.tbl_filter(function(token)
+        return not in_collapsed(cache, row, token.first)
+    end, data.tokens))
 end
 
 function M.table_breaks(buf, row)
@@ -527,18 +571,28 @@ function M.clear_view(buf, view_ns)
     cache.views[view_ns] = nil
 end
 
+-- Whether a command at `row` and byte `col` (0-based) means this block. Of blocks
+-- opening on one row, the inner ones only answer when the cursor is on them.
+local function is_target(block, row, col)
+    if row < block.first or row > block.last or not is_shown(block) then return false end
+    return not (block.parent and block.parent.last) or row > block.first
+        or col + 1 >= block.opener.first and (block.last > row or col < block.closer.last)
+end
+
+-- `at` is a row whose outermost block is meant; the default is the cursor position.
 local function set_details(expanded, all, at)
     if vim.wo.diff then return false end
     local buf = vim.api.nvim_get_current_buf()
     local ft = vim.bo[buf].filetype
     if (ft ~= 'markdown' and ft ~= 'markdown.mdx')
         or vim.b[buf].markdown_visual_wrap == false then return false end
-    local row = at or vim.api.nvim_win_get_cursor(0)[1] - 1
+    local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+    row, col = at or row - 1, at and -1 or col
     local cache = sync(buf)
     local changed = false
     for i = #cache.blocks, 1, -1 do
         local block = cache.blocks[i]
-        if all or row >= block.first and row <= block.last then
+        if all or is_target(block, row, col) then
             local state = expanded
             if state == nil then state = not block.expanded end
             if block.expanded ~= state then
@@ -583,7 +637,7 @@ function M.on_marker(mouse)
     if mouse.winid == 0 or mouse.line == 0 then return nil end
     local buf = vim.api.nvim_win_get_buf(mouse.winid)
     local cache = buffers[buf]
-    local block = cache and cache.starts[mouse.line - 1]
+    local block = cache and (cache.starts[mouse.line - 1] or {})[1]
     if not block or cache.hidden[block.first] then return nil end
     local origin = vim.fn.screenpos(mouse.winid, mouse.line, 1)
     if mouse.screenrow ~= origin.row or mouse.screencol < origin.col or mouse.screencol > origin.col + 1 then

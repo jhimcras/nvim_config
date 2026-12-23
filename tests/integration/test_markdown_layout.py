@@ -86,6 +86,10 @@ class MarkdownLayout(TmuxCase):
     def row_of(self, text):
         return next((i for i, row in enumerate(self.rows()) if text in row), None)
 
+    def line_of(self, text):
+        """Row containing `text`, without the number column."""
+        return self.rows()[self.row_of(text)][6:].strip()
+
     def cursor(self):
         return self.lua('return vim.api.nvim_win_get_cursor(0)')
 
@@ -380,6 +384,29 @@ class MarkdownLayout(TmuxCase):
         row = self.row_of('▼')
         self.click(self.rows()[row].index('▼') + 1, row + 1)
         self.assertNotIn('beta', self.screen())
+
+    def test_nested_details_on_one_row_open_separately(self):
+        self.show('<details><summary>Outer</summary><details><summary>Inner</summary>BODY</details></details>'
+                  '\n\nEND\n', 120, 40)
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual('▼ Outer ▶ Inner', self.line_of('Outer'))
+        self.press('gg', '0', 'fB')
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual('▼ Outer ▼ InnerBODY', self.line_of('Outer'))
+        self.press('gg', '0')
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual('▶ Outer', self.line_of('Outer'))
+
+    def test_text_after_one_row_details_stays_visible(self):
+        self.show('<details><summary>Notes</summary>HIDDEN</details> VISIBLE\n\nEND\n', 120, 40, 'G')
+        self.assertEqual('▶ Notes VISIBLE', self.line_of('Notes'))
+        self.press('gg')
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual('▼ NotesHIDDEN VISIBLE', self.line_of('Notes'))
 
     def test_read_mode_opens_the_details_in_view(self):
         self.show('a\nb\nc\n\n<details>\n<summary>S</summary>\nbeta\n</details>\n\nend\n', 50, 14, ' r')
