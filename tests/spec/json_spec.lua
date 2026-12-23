@@ -46,6 +46,16 @@ describe('json.lua jq range edits', function()
         assert.are.same({ 'before', '{"a":1}', 'after' }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
     end)
 
+    it('keeps a blank range unchanged when jq prints nothing', function()
+        vim.api.nvim_buf_set_lines(buf, 1, 2, false, { '  ', '\t' })
+        vim.fn.system = function() return '' end
+        vim.bo[buf].modified = false
+        json.pretty(2, 3)
+        assert.are.same({ 'before', '  ', '\t', 'after' }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+        assert.is_false(vim.bo[buf].modified)
+        assert.are.same({ { 'No JSON value: buffer left unchanged', vim.log.levels.WARN } }, notifications)
+    end)
+
     it('keeps the buffer unchanged and reports jq errors', function()
         vim.fn.system = function()
             vim.v.shell_error = 4

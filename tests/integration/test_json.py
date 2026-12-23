@@ -100,6 +100,35 @@ class JsonPretty(TmuxCase):
         self.assertEqual('  "account": 1,', text.splitlines()[1])
         self.assertTrue(self.lua("return vim.bo.modified"))
 
+    def test_empty_fraction_keeps_buffer_and_warns(self):
+        for content, literal in (('{"rate":1.}', "1."), ("[1, -2.]", "-2."), ("[0.e5]", "0.e5")):
+            with self.subTest(content=content):
+                self.command("messages clear")
+                self.assertEqual(content, self.pretty(content))
+                self.assertFalse(self.lua("return vim.bo.modified"))
+                self.assertIn(f"JSON number {literal} has no digits after the decimal point: buffer left unchanged",
+                              self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
+    def test_valid_fraction_kept_and_indented(self):
+        text = self.pretty('{"rate":1.0}')
+        self.assertEqual(values('{"rate":1.0}'), values(text))
+        self.assertEqual("{", text.splitlines()[0])
+        self.assertTrue(self.lua("return vim.bo.modified"))
+
+    def test_whitespace_only_buffer_is_kept_and_warns_for_both_commands(self):
+        self.file("draft.json", "  \n\t\n")
+        self.command("edit draft.json")
+        self.wait_lua("return vim.bo.filetype", "json")
+        for command in ("JsonPretty", "JsonOneline"):
+            with self.subTest(command=command):
+                self.command("messages clear")
+                self.command(command)
+                self.assertEqual(["  ", "\t"],
+                                 self.lua("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+                self.assertFalse(self.lua("return vim.bo.modified"))
+                self.assertIn("No JSON value: buffer left unchanged",
+                              self.lua("return vim.api.nvim_exec2('messages', {output=true}).output"))
+
     def test_extra_top_level_value_keeps_buffer_and_warns(self):
         for content in ('{"a":1} {"b":2}', "1 2", "[1][2]", '"a" "b"', "{} []"):
             with self.subTest(content=content):

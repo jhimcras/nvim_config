@@ -162,15 +162,18 @@ local function number_value(literal)
     return sign .. digits .. 'e' .. string.format('%.0f', exponent)
 end
 
--- Return the first input number literal with a leading zero (jq drops it) or
--- whose value jq did not reproduce, and the reason.
+-- Return the first input number literal with a leading zero or a bare decimal
+-- point (jq drops both) or whose value jq did not reproduce, and the reason.
 local function changed_number(input, output)
     local literal, pos = next_number(input, 1)
     local after, after_pos = next_number(output, 1)
     while literal do
-        -- jq never prints a leading zero, so an identical literal has none.
+        -- jq prints neither form, so an identical literal has none.
         if literal ~= after then
             if literal:find('^%-?0%d') then return literal, 'has a leading zero' end
+            if literal:find('%.%D') or literal:find('%.$') then
+                return literal, 'has no digits after the decimal point'
+            end
             if not after or number_value(literal) ~= number_value(after) then
                 return literal, 'cannot be preserved by jq'
             end
@@ -235,6 +238,11 @@ local function run_jq(args, line1, line2)
         return
     end
     local out = split_lines(output)
+    -- jq succeeds without output when the input is only whitespace.
+    if #out == 0 then
+        vim.notify('No JSON value: buffer left unchanged', vim.log.levels.WARN)
+        return
+    end
     -- A json buffer holds one document; jsonl and untyped buffers may hold many.
     if vim.bo.filetype == 'json' and multiple_values(out) then
         vim.notify('Extra top-level JSON value: buffer left unchanged', vim.log.levels.WARN)
