@@ -26,12 +26,19 @@ function M.cmd(dir)
 end
 
 -- Sort task-list checkboxes through mdloom: the cursor item's level, or the given
--- one-based lines. Without the plugin, notify and leave the buffer alone; mdloom
--- itself reports a missing client or an unsupported command.
+-- one-based lines. In a locked buffer (READ mode) or without the plugin, notify and
+-- leave the buffer alone; mdloom itself reports a missing client or an unsupported command.
 function M.sort_tasks(command, order, lines)
     local ok, mdloom = pcall(require, 'mdloom')
     if not ok then
         vim.notify('mdloom: plugin is not available', vim.log.levels.ERROR)
+        return
+    end
+    -- mdloom would report the edit rejected by 'nomodifiable' with an error long enough to
+    -- raise the hit-enter prompt.
+    if not vim.bo.modifiable then
+        vim.notify(vim.w.read_mode_active and 'mdloom: sorting is unavailable in read mode'
+            or 'mdloom: buffer is not modifiable', vim.log.levels.WARN)
         return
     end
     mdloom.list(command, { order = order }, lines)

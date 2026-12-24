@@ -347,6 +347,22 @@ describe('lsp', function()
             assert.are.equal('n', vim.api.nvim_get_mode().mode)
         end)
 
+        it('refuses to sort a locked buffer with a short notice', function()
+            vim.bo[buf].filetype = 'markdown'
+            vim.bo[buf].modifiable = false
+            local sort = vim.fn.maparg('<leader>ms', 'n', false, true).callback
+            sort()
+            vim.w.read_mode_active = true
+            sort()
+            vim.w.read_mode_active = nil
+            assert.are.same({ 'mdloom: buffer is not modifiable',
+                'mdloom: sorting is unavailable in read mode' }, notes)
+            assert.are.same({}, calls)
+            vim.bo[buf].modifiable = true
+            sort()
+            assert.are.equal(1, #calls)
+        end)
+
         it('notifies without editing when the plugin is missing', function()
             vim.bo[buf].filetype = 'markdown'
             package.loaded.mdloom = nil

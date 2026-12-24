@@ -4,7 +4,8 @@
 vim.opt.rtp:prepend(vim.env.NVIM_TEST_ROOT)
 package.loaded['nvim_config.plugins'] = { setup = function() end }
 vim.lsp.enable = function() end
-vim.lsp.start = function() end
+-- test_mdloom.py runs a real mdloom client in its own runtime directory.
+if vim.env.NVIM_TEST_MDLOOM ~= '1' then vim.lsp.start = function() end end
 
 vim.g.integration_errors = {}
 local notify = vim.notify
