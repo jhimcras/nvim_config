@@ -9,10 +9,24 @@ function M.setup_vsnip()
 end
 
 function M.setup_fugitive()
-    vim.api.nvim_create_autocmd('FileType', {
-        pattern = 'fugitive',
+    -- 'winfixheight' stays with the window when its buffer changes, so release it
+    -- while another buffer is shown. w:fugitive_pinned is true while our pin is on
+    -- and false while released; windows pinned by others never get it.
+    local function pin()
+        if vim.wo.winfixheight then return end
+        vim.opt_local.winfixheight = true
+        vim.w.fugitive_pinned = true
+    end
+    vim.api.nvim_create_autocmd('FileType', { pattern = 'fugitive', callback = pin })
+    vim.api.nvim_create_autocmd('BufEnter', {
         callback = function()
-            vim.opt_local.winfixheight = true
+            local is_status = vim.bo.filetype == 'fugitive'
+            if vim.w.fugitive_pinned == false and is_status then
+                pin()
+            elseif vim.w.fugitive_pinned and not is_status then
+                vim.opt_local.winfixheight = false
+                vim.w.fugitive_pinned = false
+            end
         end,
     })
     -- In a commit object `o` on a file opens another diff pair; without closing
@@ -26,20 +40,19 @@ function M.setup_fugitive()
             local cmd = rhs:gsub('^:<C%-U>', ''):gsub('<CR>$', '')
             vim.keymap.set('n', 'o', function()
                 -- Pick first: fugitive turns diff off in a pair's survivor.
+                -- Other tabs showing this commit keep their own pairs.
                 local stale = vim.tbl_filter(function(win)
-                    return vim.api.nvim_win_is_valid(win) and vim.wo[win].diff
-                end, vim.b[buf].fugitive_o_wins or {})
+                    return vim.w[win].fugitive_o_buf == buf and vim.wo[win].diff
+                end, vim.api.nvim_tabpage_list_wins(0))
                 for _, win in ipairs(stale) do
                     if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, false) end
                 end
                 local before = {}
                 for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do before[win] = true end
                 vim.cmd(cmd)
-                local opened = {}
                 for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-                    if not before[win] then opened[#opened + 1] = win end
+                    if not before[win] then vim.w[win].fugitive_o_buf = buf end
                 end
-                vim.b[buf].fugitive_o_wins = opened
             end, { buffer = buf, silent = true })
         end,
     })
