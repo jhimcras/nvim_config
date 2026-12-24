@@ -1,6 +1,7 @@
 -- Literal ranges and reference links, indexed once per changedtick and
 -- built only when a scanned line holds an image candidate.
 local M = {}
+local html = require('nvim_config.rendermark.html')
 
 local cache = {}
 
@@ -168,7 +169,7 @@ local function document_syntax(buf, lines, index)
   local defs = {}
   local tree = parser:parse()[1]
   for _, node in block_query:iter_captures(tree:root(), buf) do
-    local first, col, last, finish = node:range()
+    local first, col = node:range()
     local kind = node:type()
     if kind == 'link_reference_definition' then
       local label, destination
@@ -185,7 +186,7 @@ local function document_syntax(buf, lines, index)
         end
       end
     else
-      if finish == 0 then last = last - 1 end
+      local last = html.block_end(buf, node)
       if kind == 'html_block' then
         local opening = lines[first + 1]:sub(col + 1):lower()
         if opening:match('^<!%-%-') or opening:match('^<pre[%s>]') then

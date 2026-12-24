@@ -169,6 +169,16 @@ describe('document index', function()
     assert.same({ { 0, 2 } }, idx.fences)
   end)
 
+  it('ends a quoted block before the row that follows it', function()
+    local idx = set({ '> ```lua', '> x', '> ```', '> ![a](a.png)', '', 'uses `code`' })
+    assert.same({ { 0, 2 } }, idx.fences)
+    assert.is_false(docindex.in_fence(idx, 3))
+    idx = set({ '> > ~~~', '> > x', '> > ~~~', '> > ![a](a.png)' })
+    assert.same({ { 0, 2 } }, idx.fences)
+    idx = set({ '> <!-- x -->', '> ![a](a.png)' })
+    assert.same({ { 0, 0 } }, idx.fences)
+  end)
+
   it('collects definitions: case/space-insensitive, first wins, no footnotes or fenced ones', function()
     local idx = set({
       '[Foo  Bar]: a.png "T"', '[foo bar]: b.png', '  [x]: <c d.png>', "[y]: e.png 'T'", '[z]: f.png (T)',
@@ -250,6 +260,11 @@ describe('collecting markdown images', function()
   it('ignores image syntax inside fenced code blocks', function()
     open({ '![a](pic.png)', '```md', '![b](pic.png)', '```', '![c](pic.png)', '~~~', '![d](pic.png)', '~~~', '![e](pic.png)' })
     assert.same({ 0, 4, 8 }, rows(image.collect_markdown_images(buf, 0, 9)))
+  end)
+
+  it('finds an image on the row after a quoted fence', function()
+    open({ '> ```lua', '> ![code](pic.png)', '> ```', '> ![a](pic.png)', '', 'uses `code`' })
+    assert.same({ 3 }, rows(image.collect_markdown_images(buf, 0, 6)))
   end)
 
   it('excludes list fences, indented code and multi-line code spans', function()
