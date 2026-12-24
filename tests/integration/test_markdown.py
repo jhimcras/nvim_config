@@ -117,11 +117,23 @@ class Markdown(TmuxCase):
         self.wait_screen('beta')
         self.assertEqual('X', self.lua('return vim.fn.getline(4)'))
 
-    def test_long_code_line_wraps_to_its_end(self):
-        self.file('code.md', '```lua\n' + 'x' * 180 + 'END\n```\n\nafter\n')
+    def test_long_code_line_stays_on_one_row_and_follows_the_cursor(self):
+        self.file('code.md', '```lua\nSTART' + 'x' * 180 + 'END\n```\n\nafter\n')
         self.command('edit code.md')
+        rows = 'return vim.fn.screenpos(0, 3, 1).row - vim.fn.screenpos(0, 2, 1).row'
         self.keys('G')
-        self.wait_screen('END')
+        self.wait_screen('x…')
+        self.assertEqual(1, self.lua(rows))
+        self.keys('2', 'G', '$')
+        self.wait_screen('xEND')
+        self.assertNotIn('START', self.screen())
+        self.assertEqual(1, self.lua(rows))
+        self.keys('A', 'typed')
+        self.wait_screen('ENDtyped')
+        self.assertEqual(1, self.lua(rows))
+        self.keys('Escape', '0')
+        self.wait_screen('START')
+        self.assertEqual(1, self.lua(rows))
 
     def test_long_details_title_wraps_to_continuation_rows(self):
         self.file('details.md', 'top\n\n<details>\n<summary>' + 'long ' * 40

@@ -1,8 +1,9 @@
 -- Soft-wrap for markdown on native 'wrap', which counts concealed text as absent
 -- (Neovim 0.13). Every screen row is source text, so the cursor, search, selection
 -- and mouse need no translation. Where 'linebreak' can't do it (<br>, `max_width`)
--- inline padding ends the rows instead. Pipe tables draw borders and wrapped cell
--- rows as virt_lines.
+-- inline padding ends the rows instead. Code lines never wrap: what exceeds the row is
+-- concealed, and the cursor row shows the part around the cursor. Pipe tables draw
+-- borders and wrapped cell rows as virt_lines.
 
 local M = {}
 local wrap_text = require('nvim_config.rendermark.wrap.text')
@@ -51,7 +52,8 @@ M.compute_table_layout = table_render.compute_table_layout
 local win_seen, win_settled = {}, {}
 -- Last full render per window, for the incremental cursor path: { buf, key, foreign,
 -- tick, cursor, covered = { [row0] = true }, tables, sigs = { [row0] = table row state },
--- fills = rows with padding, unpadded = code, table and image rows }.
+-- fills = rows with padding, unpadded = code, table and image rows,
+-- code = { [row0] = start byte of the code }, clips = { [row0] = shown { from, stop } } }.
 local rendered = {}
 local typing = {} -- win -> generation of the pending insert-mode refresh
 local TYPING_DEBOUNCE_MS = 100
@@ -187,12 +189,13 @@ local function table_at(last, row)
     end
 end
 
--- A table row stays rendered under the cursor, except while inserting; other rows
--- reveal their source.
+-- A table row stays rendered under the cursor, except while inserting, and a clipped
+-- code row always; other rows reveal their source.
 local function sync_concealcursor(win)
     if vim.w[win].read_mode_active or not saved_state[win] then return end
     local last = rendered[win]
-    local want = last and table_at(last, vim.api.nvim_win_get_cursor(win)[1] - 1) and 'nvc'
+    local row = vim.api.nvim_win_get_cursor(win)[1] - 1
+    local want = last and (last.clips[row] and 'nvic' or table_at(last, row) and 'nvc')
         or saved_state[win].concealcursor
     if vim.wo[win].concealcursor ~= want then vim.wo[win].concealcursor = want end
 end
@@ -208,7 +211,40 @@ local function pad_row(view, last_render, row, text, full, runs, inserts, breaks
     last_render.fills[row] = true
 end
 
--- Lay out tables and padded rows of one visible range [first, last).
+-- Keep a code line on one screen row. `inserts` are its inline virt_texts, `cursor`
+-- the cursor byte when it is on the row.
+local function clip_row(view, last_render, row, text, full, inserts, cursor)
+    local prev = last_render.clips[row]
+    last_render.clips[row] = nil
+    local start = math.min(last_render.code[row], #text)
+    local extra = 0
+    for _, insert in ipairs(inserts or {}) do extra = extra + insert.w end
+    local col = wrap_text.dw(text:sub(1, start)) + extra
+    local width = vim.fn.strdisplaywidth(text:sub(start + 1), col)
+    -- Inserting at the end of the line takes one more column.
+    if col + width + (cursor == #text and 1 or 0) <= full then return end
+    local from, stop = wrap_text.clip(text, start, col, full - col, cursor, prev and prev[1])
+    local function conceal(first, last, char)
+        vim.api.nvim_buf_set_extmark(view.buf, view.wrap, row, first, {
+            end_col = last, conceal = char, hl_group = 'RendermarkCodeInfo',
+        })
+    end
+    if from > start then
+        conceal(start, from, '…')
+        -- Nvim misplaces a tab drawn after concealed text.
+        for b in text:sub(from + 1, stop):gmatch('()\t') do conceal(from + b - 1, from + b, ' ') end
+    end
+    if stop < #text then conceal(stop, #text, '…') end
+    last_render.clips[row] = { from > start and from or 0, stop < #text and stop or math.huge }
+end
+
+-- The cursor left the shown part of its clipped code row.
+local function outside_clip(last, cursor)
+    local clip = last.clips[cursor[1] - 1]
+    return clip ~= nil and (cursor[2] < clip[1] or cursor[2] >= clip[2])
+end
+
+-- Lay out tables, code and padded rows of one visible range [first, last).
 local function render_range(win, view, last_render, first, last, full, cursor_row, images_active)
     local buf = view.buf
     local ts_ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
@@ -216,13 +252,21 @@ local function render_range(win, view, last_render, first, last, full, cursor_ro
     local ok_tree, trees = pcall(function() return parser:parse({ first, last }) end)
     local tree = ok_tree and trees and trees[1]
     if not tree then return end
-    local root, skip = tree:root(), {}
+    local root, skip, code = tree:root(), {}, {}
     local cq = get_code_query()
     if cq then
         for _, node in cq:iter_captures(root, buf, first, last) do
-            local r1, _, r2, c2 = node:range()
+            local r1, c1, r2, c2 = node:range()
             if c2 == 0 then r2 = r2 - 1 end -- node ends at start of r2: exclude r2
             for l = r1, r2 do skip[l] = true end
+            if node:type() ~= 'minus_metadata' then
+                -- Inside a quote the node also covers the next row's '> '.
+                local tail = c2 > 0 and vim.api.nvim_buf_get_text(buf, r2, 0, r2, c2, {})[1]
+                if tail and tail:match('^[%s>]*$') then r2 = r2 - 1 end
+                -- Not the opening fence: a clipped cursor row would hide its backticks.
+                if node:type() == 'fenced_code_block' then r1 = r1 + 1 end
+                for l = math.max(r1, first), math.min(r2, last - 1) do code[l] = c1 end
+            end
         end
     end
     local tables = {}
@@ -236,6 +280,8 @@ local function render_range(win, view, last_render, first, last, full, cursor_ro
     local image = images_active and require('nvim_config.rendermark.image') or nil
     for row = first, last - 1 do
         last_render.fills[row] = nil
+        last_render.code[row] = not html.is_hidden(buf, row) and code[row] or nil
+        if not last_render.code[row] or row + 1 ~= cursor_row then last_render.clips[row] = nil end
         if not skip[row] and not html.is_hidden(buf, row) then
             local breaks = html.breaks(buf, row)
             local text = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
@@ -247,12 +293,20 @@ local function render_range(win, view, last_render, first, last, full, cursor_ro
             end
         end
     end
-    if #tables == 0 and #padded == 0 then return end
+    if #tables == 0 and #padded == 0 and next(code) == nil then return end
 
     -- Foreign extmark metrics, so the layout matches the displayed width.
     local img_ns = vim.api.nvim_create_namespace('rendermark_neopp_images')
     local conceals, inserts = inline_style.collect_deco(buf, first, last, view.wrap, img_ns,
         function(ns_id) return views.visible(view, ns_id) end)
+    for row = first, last - 1 do
+        if last_render.code[row] then
+            local text = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
+            clip_row(view, last_render, row, text, full, inserts[row],
+                row + 1 == cursor_row and vim.api.nvim_win_get_cursor(win)[2] or nil)
+        end
+    end
+    if #tables == 0 and #padded == 0 then return end
     local inline = inline_style.collect_inline(parser, buf, first, last, conceals)
 
     for _, item in ipairs(padded) do
@@ -482,7 +536,11 @@ function M.refresh(win, after_edit)
         buf = buf, key = view_key(win, buf, info, images_active), foreign = foreign_sig(buf, segs),
         tick = tick, cursor = cursor_row, covered = covered,
         tables = {}, sigs = {}, fills = {}, unpadded = {}, pad_width = pad_width, topline = last and last.topline,
+        code = {}, clips = {},
     }
+    if last and last.buf == buf and last.cursor == cursor_row then
+        render.clips[cursor_row - 1] = last.clips[cursor_row - 1] -- keeps its scroll position
+    end
     rendered[win] = render
     typing[win] = nil
     for _, seg in ipairs(segs) do
@@ -561,6 +619,8 @@ local function refresh_cursor(win)
     if cursor_row ~= last.cursor then
         if last.cursor > 0 then rows[#rows + 1] = { last.cursor - 1, last.cursor } end
         if cursor_row > 0 then rows[#rows + 1] = { cursor_row - 1, cursor_row } end
+    elseif cursor_row > 0 and outside_clip(last, vim.api.nvim_win_get_cursor(win)) then
+        rows[#rows + 1] = { cursor_row - 1, cursor_row }
     end
     -- A height change on the last render can pull undecorated rows into view.
     for _, seg in ipairs(segs) do
@@ -1045,6 +1105,9 @@ function M.setup(opts)
                 local last = rendered[win]
                 if last and prev ~= row and (last.fills[row - 1] or prev and last.fills[prev - 1]) then
                     refresh_cursor(win) -- the padding differs under the cursor
+                elseif last and not vim.w[win].read_mode_active
+                    and outside_clip(last, vim.api.nvim_win_get_cursor(win)) then
+                    refresh_cursor(win) -- the cursor is on concealed code
                 end
                 schedule_refresh(win, true)
             elseif a.event == 'ModeChanged' then
@@ -1065,6 +1128,16 @@ function M.setup(opts)
                     local text = vim.api.nvim_get_current_line()
                     vim.api.nvim_buf_clear_namespace(buf, view.wrap, row - 1, row)
                     pad_row(view, last, row - 1, text, info.width - info.textoff, nil, nil, html.line_breaks(text))
+                elseif last.code[row - 1] then
+                    -- Stale clipping would wrap the row or hide the typed text.
+                    local info = vim.fn.getwininfo(win)[1]
+                    local view = views.get(win)
+                    vim.api.nvim_buf_clear_namespace(buf, view.wrap, row - 1, row)
+                    local _, inserts = inline_style.collect_deco(buf, row - 1, row, view.wrap, -1,
+                        function(ns_id) return views.visible(view, ns_id) end)
+                    clip_row(view, last, row - 1, vim.api.nvim_get_current_line(), info.width - info.textoff,
+                        inserts[row - 1], vim.api.nvim_win_get_cursor(win)[2])
+                    sync_concealcursor(win)
                 end
                 schedule_typing_refresh(win)
             else

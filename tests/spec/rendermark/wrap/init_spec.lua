@@ -459,9 +459,9 @@ describe('wrap behavior', function()
         assert.are.same(before, screen.line(2))
     end)
 
-    it('leaves fenced code out of the text width but shows all of it', function()
+    it('leaves fenced code out of the text width and never wraps it', function()
         wrap.setup({ max_width = 30, left_pad = 0, right_pad = 0 })
-        local long = string.rep('word ', 30) .. 'END'
+        local long = string.rep('word ', 60) .. 'END'
         vim.api.nvim_buf_set_lines(0, 0, -1, false, { long, '```lua', long, '```' })
         vim.bo.filetype = 'markdown'
         vim.api.nvim_exec_autocmds('FileType', { pattern = 'markdown' })
@@ -469,10 +469,53 @@ describe('wrap behavior', function()
         wrap.refresh(0)
 
         local prose = vim.api.nvim_buf_get_extmarks(0, own_ns, { 0, 0 }, { 0, -1 }, {})
-        local in_code = vim.api.nvim_buf_get_extmarks(0, own_ns, { 2, 0 }, { 2, -1 }, {})
         assert.is_true(#prose > 0)
-        assert.are.equal(0, #in_code)
-        assert.is_truthy(table.concat(screen.line(3)):find('END', 1, true))
+        local code = screen.line(3)
+        assert.are.equal(1, #code)
+        assert.are.equal(vim.api.nvim_win_get_width(0), vim.fn.strdisplaywidth(code[1]))
+        assert.is_truthy(code[1]:find('…$'))
+    end)
+
+    it('keeps every kind of long code line on one row at any cursor column', function()
+        wrap.setup({ left_pad = 0, right_pad = 0 })
+        local long = '\tif a\tthen ' .. string.rep('한글 word\tx ', 30) .. 'END'
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+            'intro', '', '```lua', long, '```', '',
+            '> ```', '> ' .. long, '> ```', '> after', '', '- item', '', '  ```plantuml', '  ' .. long, '  ```', '',
+            'text', '', '    ' .. long, '', 'end' })
+        vim.bo.filetype = 'markdown'
+        vim.api.nvim_exec_autocmds('FileType', { pattern = 'markdown' })
+        local lines = vim.o.lines
+        vim.o.lines = 60
+        local function check(where)
+            wrap.refresh(0)
+            vim.fn.winrestview({ topline = 1 })
+            for _, lnum in ipairs({ 4, 8, 15, 20 }) do
+                assert.are.equal(1, #screen.line(lnum), where .. ', line ' .. lnum)
+            end
+        end
+        vim.api.nvim_win_set_cursor(0, { 22, 0 })
+        check('cursor elsewhere')
+        for _, lnum in ipairs({ 4, 8, 15, 20 }) do
+            local last = #vim.fn.getline(lnum) - 1
+            for col = 0, last, 7 do
+                vim.api.nvim_win_set_cursor(0, { lnum, col })
+                check('cursor ' .. lnum .. ':' .. col)
+                local text = vim.fn.getline(lnum)
+                local under = text:sub(col + 1 + vim.str_utf_start(text, col + 1),
+                    col + 1 + vim.str_utf_end(text, col + 1))
+                if under ~= '\t' and under ~= '>' then
+                    local info = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1]
+                    local cell = vim.fn.screenstring(info.winrow + vim.fn.winline() - 1,
+                        info.wincol + vim.fn.wincol() - 1)
+                    assert.are.equal(under, cell, 'cursor cell ' .. lnum .. ':' .. col)
+                end
+            end
+            vim.api.nvim_win_set_cursor(0, { lnum, last })
+            check('end of ' .. lnum)
+            assert.is_truthy(screen.line(lnum)[1]:find('END'))
+        end
+        vim.o.lines = lines
     end)
 
     it('scrolls one screen row at a time across code fences', function()

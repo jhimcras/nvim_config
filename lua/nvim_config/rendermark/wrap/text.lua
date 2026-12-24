@@ -284,6 +284,41 @@ function M.wrap_line(text, width1, widthN, indent, runs, inserts)
     return { first_end_byte = byte_at[ranges[1][2] + 1], lines = lines, spans = spans }
 end
 
+-- Bytes [from, stop) of an overlong code line to show in `width` columns, one of them
+-- kept for each '…'. The body starts at byte `start`, drawn at column `col`. Shows the
+-- head, else the part around byte `cursor`: from `prev` while that still has it.
+-- Tabs of a part without the head count one column.
+function M.clip(line, start, col, width, cursor, prev)
+    local function forward(from, room, tab_col)
+        local b, used = from, 0
+        while b < #line do
+            local e = b + 1 + vim.str_utf_end(line, b + 1)
+            local c = line:sub(b + 1, e)
+            local w = c == '\t' and not tab_col and 1 or vim.fn.strdisplaywidth(c, (tab_col or 0) + used)
+            if used + w > room then break end
+            b, used = e, used + w
+        end
+        return b, used
+    end
+    local stop = forward(start, width - 1, col)
+    if not cursor or cursor < stop then return start, stop end
+    if prev and prev > start and prev < #line then
+        prev = prev + vim.str_utf_start(line, prev + 1)
+        stop = forward(prev, width - 2)
+        if cursor >= prev and (cursor < stop or stop == #line) then return prev, stop end
+    end
+    local _, ahead = forward(cursor, math.floor(width / 2))
+    local from, room = math.min(cursor, #line), width - 2 - ahead
+    while from > start do
+        local b = from - 1 + vim.str_utf_start(line, from)
+        local c = line:sub(b + 1, from)
+        room = room - (c == '\t' and 1 or M.dw(c))
+        if room < 0 or b <= start then break end
+        from = b
+    end
+    return from, (forward(from, width - 2))
+end
+
 -- Paddings that end screen rows of a window `full` columns wide, under native 'wrap'
 -- without 'linebreak': after each <br> and at every word wrap within `width`, which
 -- is below `full` so the space after the last word still fits its row.

@@ -516,11 +516,11 @@ local function render_code(buf, node, first, last, cur, view_width)
             })
         end
         if #line > start then
-            -- A line wider than the block wraps; its last row fills to the edge.
-            local wraps = pad + lead + text_w > width
+            -- rendermark.wrap clips a line wider than the block; fill to the edge.
+            local clipped = pad + lead + text_w > width
             mark(buf, row, start, {
-                end_row = wraps and row + 1 or nil, end_col = wraps and 0 or #line,
-                hl_group = 'RendermarkCode', hl_eol = wraps or nil, strict = false,
+                end_row = clipped and row + 1 or nil, end_col = clipped and 0 or #line,
+                hl_group = 'RendermarkCode', hl_eol = clipped or nil, strict = false,
             })
         end
         -- Right edge: 'inline', not 'eol', which leaves a gap column at line end.
