@@ -139,6 +139,11 @@ class MarkdownLayout(TmuxCase):
         self.assertEqual(first.index('item'), second.index('second'))
         self.assertRegex(self.rows()[self.row_of('next')], '▎ next')
 
+    def test_br_right_after_quoted_code(self):
+        self.show('> ```lua\n> x\n> ```\n> first<br>second\n\nend\n', 60, 30, 'G')
+        self.assertNotIn('<br>', self.screen())
+        self.assertEqual(self.row_of('first') + 1, self.row_of('second'))
+
     def test_br_tail_renders_inline_markup(self):
         self.show('start<br>**bold** tail *it*\n\nend\n', 60, 30, 'G')
         self.assertEqual('bold tail it', self.rows()[2].strip())

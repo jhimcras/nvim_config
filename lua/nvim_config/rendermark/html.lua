@@ -21,6 +21,15 @@ local function put(buf, row, col, opts)
     paint.ids[#paint.ids + 1] = vim.api.nvim_buf_set_extmark(buf, paint.ns, row, col, opts)
 end
 
+-- Last row of a literal block.
+function M.block_end(buf, node)
+    local _, _, last, col = node:range()
+    if col == 0 then return last - 1 end
+    -- Inside a quote the node also covers the next row's '> '.
+    local tail = vim.api.nvim_buf_get_text(buf, last, 0, last, col, {})[1]
+    return tail:match('^[%s>]*$') and last - 1 or last
+end
+
 local function source_rows(buf, lines, has_backticks)
     local skip, tables, inline_code = {}, {}, {}
     local ok, parser = pcall(vim.treesitter.get_parser, buf, 'markdown')
@@ -33,7 +42,7 @@ local function source_rows(buf, lines, has_backticks)
                 local first, _, last, col = node:range()
                 if col == 0 then last = last - 1 end
                 if query.captures[id] == 'literal' then
-                    for row = first, last do skip[row] = true end
+                    for row = first, M.block_end(buf, node) do skip[row] = true end
                 else
                     local finish = first + 1
                     for i = first + 3, last + 1 do

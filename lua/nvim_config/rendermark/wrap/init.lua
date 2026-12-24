@@ -256,13 +256,10 @@ local function render_range(win, view, last_render, first, last, full, cursor_ro
     local cq = get_code_query()
     if cq then
         for _, node in cq:iter_captures(root, buf, first, last) do
-            local r1, c1, r2, c2 = node:range()
-            if c2 == 0 then r2 = r2 - 1 end -- node ends at start of r2: exclude r2
+            local r1, c1 = node:range()
+            local r2 = html.block_end(buf, node)
             for l = r1, r2 do skip[l] = true end
             if node:type() ~= 'minus_metadata' then
-                -- Inside a quote the node also covers the next row's '> '.
-                local tail = c2 > 0 and vim.api.nvim_buf_get_text(buf, r2, 0, r2, c2, {})[1]
-                if tail and tail:match('^[%s>]*$') then r2 = r2 - 1 end
                 -- Not the opening fence: a clipped cursor row would hide its backticks.
                 if node:type() == 'fenced_code_block' then r1 = r1 + 1 end
                 for l = math.max(r1, first), math.min(r2, last - 1) do code[l] = c1 end

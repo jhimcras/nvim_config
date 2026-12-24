@@ -115,6 +115,18 @@ describe('rendermark HTML', function()
         assert.is_nil(has(2, function(d) return d.conceal == '' end))
     end)
 
+    it('turns br into a display row right after quoted code', function()
+        for _, code in ipairs({ { '> ```lua', '> x<br>y', '> ```' }, { '> - ```lua', '>   x<br>y', '>   ```' } }) do
+            local lines = vim.list_extend(vim.deepcopy(code), { '> first<br>second', '', 'end' })
+            shown(lines)
+            local quoted = screen.line(4)
+            assert.equals(2, #quoted)
+            assert.matches('first$', quoted[1])
+            assert.matches('second$', quoted[2])
+            assert.matches('x<br>y', screen.line(2)[1])
+        end
+    end)
+
     it('keeps styling on the display row after br', function()
         assert.same({ 'before', 'after' }, shown({ '<mark>before<br>after</mark>', 'tail' }))
         assert.equals(screen.attr('before'), screen.attr('after'))
