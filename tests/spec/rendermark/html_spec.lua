@@ -214,6 +214,20 @@ describe('rendermark HTML', function()
             hidden({ '<details>', '<details>', '</details> inner', '</details>' }))
     end)
 
+    it('starts a block after a closing tag but not after text', function()
+        local function labels(line)
+            render({ line, '', 'tail' })
+            local out = {}
+            for _, item in ipairs(marks(0)) do
+                if item[4].virt_text_pos == 'inline' then out[#out + 1] = item[4].virt_text[1][1] end
+            end
+            return out
+        end
+        local block = '<details><summary>%s</summary>x</details>'
+        assert.same({ '▶ A', '▶ B' }, labels(block:format('A') .. ' ' .. block:format('B')))
+        assert.same({ '▶ A' }, labels(block:format('A') .. ' text ' .. block:format('B')))
+    end)
+
     it('keeps the state of blocks that open on one row after an edit above', function()
         render({ '<details><summary>Outer</summary><details><summary>Inner</summary>', 'body', '</details>',
             '</details>', '', 'tail' }, 1)

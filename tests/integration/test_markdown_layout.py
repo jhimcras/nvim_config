@@ -461,6 +461,43 @@ class MarkdownLayout(TmuxCase):
         self.assertEqual('   LISTED', self.rows()[5][6:].rstrip())
         self.assertNotIn('body', self.screen())
 
+    def test_details_right_after_a_closing_tag_fold_on_their_own(self):
+        self.show('<details>\n<summary>A</summary>\na\n</details><details>\n<summary>B</summary>\nb\n'
+                  '</details>\n\nEND\n', 120, 14, 'G')
+        self.assertEqual(['▶ A', '▶ B', '', 'END'], self.top(4))
+        self.press('4G', 'z', 'a', 'G')
+        self.assertEqual(['▶ A', '▼', 'B', 'b', '', '', 'END'], self.top(7))
+        self.press('4G', 'z', 'a', 'gg', 'z', 'a', 'G')
+        self.assertEqual(['▼', 'A', 'a', '▶ B', '', 'END'], self.top(6))
+        row = self.row_of('▶ B')
+        self.click(self.rows()[row].index('▶') + 1, row + 1)
+        self.press('G')
+        self.assertEqual(['▼', 'A', 'a', '▼', 'B', 'b', '', '', 'END'], self.top(9))
+        self.press('gg', 'z', 'a', 'G')
+        self.assertEqual(['▶ A', '▼', 'B', 'b', '', '', 'END'], self.top(7))
+
+    def test_adjacent_details_on_one_row_fold_on_their_own(self):
+        self.show('<details><summary>A</summary>a</details><details><summary>B</summary>b</details>\n\nEND\n',
+                  120, 14, 'G')
+        self.assertEqual(['▶ A ▶ B', '', 'END'], self.top(3))
+        self.press('gg', '$', 'z', 'a', 'G')
+        self.assertEqual('▶ A ▼ Bb', self.top(1)[0])
+        self.press('gg', '0', 'z', 'a', 'G')
+        self.assertEqual('▼ Aa ▼ Bb', self.top(1)[0])
+        self.press('gg', '$', 'z', 'a', 'G')
+        self.assertEqual('▼ Aa ▶ B', self.top(1)[0])
+        self.press('gg', '0', 'z', 'a', 'G')
+        self.assertEqual('▶ A ▶ B', self.top(1)[0])
+
+    def test_collapsed_details_in_a_list_have_no_bullet_on_first_draw(self):
+        self.show('> <details>\n> <summary>Q</summary>\n> body\n> </details> QUOTED\n\n'
+                  '- <details>\n  <summary>L</summary>\n  body\n  </details> LISTED\n\nEND\n', 120, 14, 'G')
+        self.assertEqual('▶ L', self.line_of('▶ L'))
+        self.assertNotIn('●', self.screen())
+        self.press('6G', 'z', 'o', 'G')
+        self.assertEqual('▼', self.line_of('▼'))
+        self.assertNotIn('●', self.screen())
+
     def test_moving_and_toggling_on_the_row_after_details(self):
         self.show('top\n\n<details>\n<summary>S</summary>\nbody\nmore</details> TRAIL\n\nEND\n', 120, 14, 'gg')
         for key, line in (('2j', 3), ('j', 6), ('j', 7), ('3k', 2), ('}', 7), ('{', 2)):
