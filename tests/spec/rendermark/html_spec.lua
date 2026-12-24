@@ -214,7 +214,7 @@ describe('rendermark HTML', function()
             hidden({ '<details>', '<details>', '</details> inner', '</details>' }))
     end)
 
-    it('starts a block after a closing tag but not after text', function()
+    it('starts a block after a closing tag or a checkbox but not after text', function()
         local function labels(line)
             render({ line, '', 'tail' })
             local out = {}
@@ -226,6 +226,10 @@ describe('rendermark HTML', function()
         local block = '<details><summary>%s</summary>x</details>'
         assert.same({ '▶ A', '▶ B' }, labels(block:format('A') .. ' ' .. block:format('B')))
         assert.same({ '▶ A' }, labels(block:format('A') .. ' text ' .. block:format('B')))
+        assert.same({ '▶ A' }, labels('- [ ] ' .. block:format('A')))
+        assert.same({ '▶ A' }, labels('2) [X] ' .. block:format('A')))
+        assert.same({}, labels('[ ] ' .. block:format('A')))
+        assert.same({}, labels('- [ ]' .. block:format('A')))
     end)
 
     it('keeps the state of blocks that open on one row after an edit above', function()

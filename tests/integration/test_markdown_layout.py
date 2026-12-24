@@ -498,6 +498,30 @@ class MarkdownLayout(TmuxCase):
         self.assertEqual('▼', self.line_of('▼'))
         self.assertNotIn('●', self.screen())
 
+    def test_details_after_a_checkbox_fold_and_keep_the_box(self):
+        self.show('- [ ] <details><summary>B</summary>b</details>\n\nEND\n', 120, 16, 'G')
+        self.assertEqual(['\uf630  ▶ B', '', 'END'], self.top(3))
+        self.assertNotIn('details>', self.screen())
+        self.press('gg', 'z', 'a', 'G')
+        self.assertEqual('\uf630  ▼ Bb', self.top(1)[0])
+
+    def test_click_on_the_marker_after_a_checkbox(self):
+        self.show('> 1. [x] <details>\n>    <summary>M</summary>\n>    body\n>    </details>\n\n'
+                  '- [ ] <details><summary>B</summary>b</details>\n\nEND\n', 120, 16, 'G')
+        self.assertEqual(['▎ 1. \uf634  ▶ M', '', '\uf630  ▶ B', '', 'END'], self.top(5))
+        for closed, opened in (('▶ B', '▼ Bb'), ('▶ M', '▼')):
+            row = self.row_of(closed)
+            self.click(self.rows()[row].index('▶') + 1, row + 1)
+            self.press('G')
+            self.assertIn(opened, self.rows()[row])
+
+    def test_long_details_title_after_a_checkbox_wraps_under_itself(self):
+        self.show('- [ ] <details><summary>' + 'title ' * 15 + '</summary>b</details>\n\nEND\n', 50, 16, 'G')
+        rows = [row[6:].rstrip() for row in self.rows()[1:6]]
+        self.assertEqual('\uf630  ▶ title title title title title title', rows[0])
+        self.assertEqual('     title title title title title title', rows[1])
+        self.assertEqual(['     title title title', '', 'END'], rows[2:])
+
     def test_moving_and_toggling_on_the_row_after_details(self):
         self.show('top\n\n<details>\n<summary>S</summary>\nbody\nmore</details> TRAIL\n\nEND\n', 120, 14, 'gg')
         for key, line in (('2j', 3), ('j', 6), ('j', 7), ('3k', 2), ('}', 7), ('{', 2)):

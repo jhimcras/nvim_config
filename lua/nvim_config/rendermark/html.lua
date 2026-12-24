@@ -141,7 +141,9 @@ local function scan(buf, lines, old)
             local quote = line:match('^%s*>[%s>]*') or ''
             local content = line:sub(#quote + 1)
             local list = content:match('^%s*[-*+]%s+') or content:match('^%s*%d+[.)]%s+') or ''
-            local first_content = #quote + #list + (content:sub(#list + 1):find('%S') or 1)
+            local box = list ~= '' and content:match('^%[[ xX]%]%s+', #list + 1) or ''
+            local lead = #quote + #list + #box
+            local first_content = lead + (line:sub(lead + 1):find('%S') or 1)
             local closed_at -- last byte of the latest closing tag on this row
             for _, token in ipairs(tokens) do
                 top = stack[#stack]
@@ -170,7 +172,9 @@ local function scan(buf, lines, old)
                         local block = {
                             first = row, opener = token, source_open = open, expanded = open,
                             summary_parts = {},
-                            col = token.first == first_content and 0 or token.first - 1,
+                            -- A label replaces the list marker before it but not a checkbox.
+                            col = token.first == first_content and box == '' and 0 or token.first - 1,
+                            task = token.first == first_content and box ~= '',
                             -- The enclosing block, when it opens on this row too.
                             parent = top and top.first == row and top or nil,
                         }
@@ -249,7 +253,7 @@ end
 
 -- True when the label of a block is the first thing drawn on its row.
 local function leads_row(cache, block)
-    if block.col == 0 then return true end
+    if block.col == 0 or block.task then return true end
     local row = block.first
     local tail = cache.tails[row]
     local before = without_closers(cache.lines[row + 1], cache.ends[row]):sub(1, block.col)
@@ -385,6 +389,13 @@ local function sync(buf)
     return cache
 end
 
+-- Columns drawn before the label of a block that leads its row.
+local function label_indent(line, block)
+    if not block.task then return 0 end
+    -- Required here because deco requires this module.
+    return wrap_text.compute_indent(line, require('nvim_config.rendermark.deco').metrics())
+end
+
 -- The collapsed label replaces the part of the block on its first row; the cursor
 -- row keeps its source and shows the label after it.
 local function draw_label(buf, row, line, block, width, on_cursor, leads)
@@ -414,9 +425,11 @@ local function draw_label(buf, row, line, block, width, on_cursor, leads)
     local label = '▶ ' .. summary_text(block)
     local replaced = one_row and block.closer.last or #line
     -- Virtual rows would separate a wrapped label from other text on its row.
-    if block.col == 0 and not line:find('%S', replaced + 1) then
+    if (block.col == 0 or block.task) and not line:find('%S', replaced + 1) then
         replaced = #line
-        local layout = wrap_text.wrap_line(label, width, math.max(1, width - 2), 2)
+        local indent = label_indent(line, block)
+        local room = math.max(1, width - indent)
+        local layout = wrap_text.wrap_line(label, room, math.max(1, room - 2), indent + 2)
         if layout.first_end_byte then
             label = label:sub(1, layout.first_end_byte)
             local rows = {}
@@ -713,9 +726,11 @@ function M.on_marker(mouse)
     local block = cache and first_shown(cache, mouse.line - 1)
     if not block or cache.hidden[block.first] or not leads_row(cache, block) then return nil end
     -- Past the indent and the quote kept before a label that follows a closing tag.
-    local prefix = block.col > 0 and cache.lines[mouse.line]:match('^[%s>]*') or ''
+    local prefix = block.col > 0 and not block.task and cache.lines[mouse.line]:match('^[%s>]*') or ''
     local origin = vim.fn.screenpos(mouse.winid, mouse.line, #prefix + 1)
-    if mouse.screenrow ~= origin.row or mouse.screencol < origin.col or mouse.screencol > origin.col + 1 then
+    -- screenpos() counts the source of a checkbox, not the narrower glyph drawn for it.
+    local col = origin.col + label_indent(cache.lines[mouse.line], block)
+    if mouse.screenrow ~= origin.row or mouse.screencol < col or mouse.screencol > col + 1 then
         return nil
     end
     return block
