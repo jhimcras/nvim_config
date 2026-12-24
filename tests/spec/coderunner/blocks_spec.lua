@@ -175,6 +175,18 @@ describe('coderunner blocks', function()
         vim.fn.delete(root, 'rf')
     end)
 
+    it('finds fences inside and after containers without fences', function()
+        local list = {}
+        for i = 1, 40 do list[i] = '- [ ] task ' .. i .. '\n  - child\n' end
+        list = table.concat(list)
+        local blocks = parse(list .. '\n> quote\n\n' .. fence('dot') .. '\n![a](a.png)\n\n' .. list
+            .. '- item\n\n  > ~~~py\n  > y\n  > ~~~\n- ```sh\n  z\n  ```\n\ntext\n\n' .. list .. '\n' .. fence('lua'))
+        local seen = {}
+        for _, b in ipairs(blocks) do seen[#seen + 1] = { b.lang, b.code, b.closed, #b.images } end
+        assert.same({ { 'dot', 'x\n', true, 1 }, { 'py', 'y\n', true, 0 },
+            { 'sh', 'z\n', true, 0 }, { 'lua', 'x\n', true, 0 } }, seen)
+    end)
+
     it('keeps the live Markdown tree consistent with string parsing after edits', function()
         local root = H.workspace()
         local buf = H.buffer(root, table.concat({

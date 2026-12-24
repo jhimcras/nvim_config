@@ -226,6 +226,17 @@ local function collect_blocks(root, text, lines, opts)
         blocks[#blocks + 1] = b
         return b
     end
+    -- Rows holding a fence delimiter, in order. Nodes are visited in document order, so one
+    -- advancing index tells whether a node can hold a block without walking its subtree.
+    local fences, at = {}, 1
+    for i, line in ipairs(lines) do
+        if line:find('```', 1, true) or line:find('~~~', 1, true) then fences[#fences + 1] = i - 1 end
+    end
+    local function has_fence(node)
+        local first, _, last = node:range()
+        while fences[at] and fences[at] < first do at = at + 1 end
+        return fences[at] ~= nil and fences[at] <= last
+    end
     -- Track adjacent named siblings in one pass, including under lists and quotes.
     local function collect(node, node_type)
         local previous
@@ -234,7 +245,7 @@ local function collect_blocks(root, text, lines, opts)
             local block
             if child_type == 'fenced_code_block' then
                 block = fence(child, node_type)
-            elseif child_type ~= 'pipe_table' then -- holds no blocks, only cells
+            elseif child_type ~= 'pipe_table' and has_fence(child) then -- tables hold only cells
                 collect(child, child_type)
             end
             if child_type ~= 'block_continuation' then
