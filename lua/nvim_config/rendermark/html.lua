@@ -93,6 +93,18 @@ local function add_at(rows, row, block)
     table.insert(rows[row], block)
 end
 
+-- Last row a collapsed block hides whole; text after its closing tag keeps that row.
+local function fold_end(result, block)
+    if block.first == block.last then return block.last end
+    local line = result.lines[block.last + 1]
+    -- Closing tags of enclosing blocks draw nothing.
+    for _, outer in ipairs(result.ends[block.last]) do
+        local closer = outer.closer
+        line = line:sub(1, closer.first - 1) .. (' '):rep(closer.last - closer.first + 1) .. line:sub(closer.last + 1)
+    end
+    return line:find('%S', block.closer.last + 1) and block.last - 1 or block.last
+end
+
 local function scan(buf, lines, old)
     local has_html, has_backticks
     for _, line in ipairs(lines) do
@@ -192,6 +204,7 @@ local function scan(buf, lines, old)
             end
         end
     end
+    for _, block in ipairs(complete) do block.fold_end = fold_end(result, block) end
     result.blocks = complete
     return result
 end
@@ -209,8 +222,15 @@ local function prior_state(buf, records)
     return old
 end
 
--- False for a block inside a collapsed one that opens on the same row.
-local function is_shown(block)
+-- True when byte `col` (1-based) of `row` is hidden before the text after a collapsed block.
+local function in_tail(cache, row, col)
+    local tail = cache.tails[row]
+    return tail ~= nil and col > tail[1] and col <= tail[2]
+end
+
+-- False for a block inside a collapsed one that opens or closes on the same row.
+local function is_shown(cache, block)
+    if in_tail(cache, block.first, block.opener.first) then return false end
     local parent = block.parent
     while parent do
         if parent.last and not parent.expanded then return false end
@@ -219,8 +239,10 @@ local function is_shown(block)
     return true
 end
 
--- True when byte `col` (1-based) of `row` belongs to a collapsed block opening there.
+-- True when byte `col` (1-based) of `row` belongs to a collapsed block opening or
+-- closing there.
 local function in_collapsed(cache, row, col)
+    if in_tail(cache, row, col) then return true end
     for _, block in ipairs(cache.starts[row] or {}) do
         if not block.expanded and col >= block.opener.first
             and (block.last > row or col <= block.closer.last) then return true end
@@ -314,12 +336,22 @@ local function sync(buf)
     end
     if not cache.painted then
         vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-        cache.hidden = {}
+        -- Clearing restarts the ids: the old ones would name the marks set below.
+        if cache.views[ns] then cache.views[ns].ids = {} end
+        -- tails: hidden bytes { from, to } of a row that keeps the text after a collapsed
+        -- block, past the indent and the quote the block is in.
+        cache.hidden, cache.tails = {}, {}
         for _, block in ipairs(cache.blocks) do
             if not block.expanded then
-                for row = block.first + 1, block.last do
+                for row = block.first + 1, block.fold_end do
                     cache.hidden[row] = true
                     vim.api.nvim_buf_set_extmark(buf, ns, row, 0, { conceal_lines = '' })
+                end
+                local tail = cache.tails[block.last]
+                if block.fold_end < block.last and (not tail or tail[2] < block.closer.last) then
+                    local quoted = cache.lines[block.first + 1]:match('^%s*>')
+                    local prefix = cache.lines[block.last + 1]:match(quoted and '^[%s>]*' or '^%s*')
+                    cache.tails[block.last] = { #prefix, block.closer.last }
                 end
             end
         end
@@ -402,8 +434,10 @@ function M.refresh(buf, cursor_row, segments, width, target_ns)
     for row in pairs(visible) do
         local line = cache.lines[row + 1]
         if not cache.hidden[row] and not cache.skip[row] then
+            local tail = cache.tails[row]
+            if tail then put(buf, row, tail[1], { end_col = tail[2], conceal = '' }) end
             for _, block in ipairs(cache.starts[row] or {}) do
-                if is_shown(block) then draw_label(buf, row, line, block, width, row == cursor_row) end
+                if is_shown(cache, block) then draw_label(buf, row, line, block, width, row == cursor_row) end
             end
             for _, block in ipairs(cache.ends[row] or {}) do
                 if block.expanded and not in_collapsed(cache, row, block.closer.first) then
@@ -487,12 +521,19 @@ function M.is_hidden(buf, row)
     return cache and cache.hidden and cache.hidden[row] or false
 end
 
+-- Whether byte `col` (0-based) is hidden, with its row or before the text after a block.
+function M.is_concealed(buf, row, col)
+    if buf == 0 then buf = vim.api.nvim_get_current_buf() end
+    local cache = buffers[buf]
+    return M.is_hidden(buf, row) or cache and cache.tails and in_tail(cache, row, col + 1) or false
+end
+
 local function reveal_row(win, row)
     local buf = vim.api.nvim_win_get_buf(win)
     local cache = buffers[buf]
     if not cache or not cache.hidden[row] then return end
     for _, block in ipairs(cache.blocks) do
-        if row > block.first and row <= block.last then block.expanded = true end
+        if row > block.first and row <= block.fold_end then block.expanded = true end
     end
     repaint(buf)
     vim.api.nvim_exec_autocmds('User', {
@@ -537,11 +578,11 @@ function M.skip_hidden(win, previous)
         return false
     end
     for _, block in ipairs(cache.blocks) do
-        if not block.expanded and row > block.first and row <= block.last then
+        if not block.expanded and row > block.first and row <= block.fold_end then
             local target = block.first
             if previous and previous - 1 <= block.first
-                and block.last + 1 < #cache.lines then
-                target = block.last + 1
+                and block.fold_end + 1 < #cache.lines then
+                target = block.fold_end + 1
             end
             vim.api.nvim_win_call(win, function()
                 local want = vim.fn.winsaveview().curswant
@@ -573,8 +614,9 @@ end
 
 -- Whether a command at `row` and byte `col` (0-based) means this block. Of blocks
 -- opening on one row, the inner ones only answer when the cursor is on them.
-local function is_target(block, row, col)
-    if row < block.first or row > block.last or not is_shown(block) then return false end
+local function is_target(cache, block, row, col)
+    if row < block.first or row > block.last or cache.hidden[block.first]
+        or not is_shown(cache, block) then return false end
     return not (block.parent and block.parent.last) or row > block.first
         or col + 1 >= block.opener.first and (block.last > row or col < block.closer.last)
 end
@@ -592,7 +634,7 @@ local function set_details(expanded, all, at)
     local changed = false
     for i = #cache.blocks, 1, -1 do
         local block = cache.blocks[i]
-        if all or is_target(block, row, col) then
+        if all or is_target(cache, block, row, col) then
             local state = expanded
             if state == nil then state = not block.expanded end
             if block.expanded ~= state then
@@ -700,8 +742,8 @@ local function paragraph(direction)
             local row = vim.fn.line('.') - 1
             local edge = row
             for _, block in ipairs(cache.blocks) do
-                if not block.expanded and row > block.first and row <= block.last then
-                    edge = direction > 0 and math.max(edge, block.last) or math.min(edge, block.first)
+                if not block.expanded and row > block.first and row <= block.fold_end then
+                    edge = direction > 0 and math.max(edge, block.fold_end) or math.min(edge, block.first)
                 end
             end
             vim.api.nvim_win_set_cursor(0, { edge + 1, 0 })

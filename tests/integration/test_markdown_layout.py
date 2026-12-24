@@ -90,6 +90,10 @@ class MarkdownLayout(TmuxCase):
         """Row containing `text`, without the number column."""
         return self.rows()[self.row_of(text)][6:].strip()
 
+    def top(self, count):
+        """First text rows below the winbar, without the number column."""
+        return [row[6:].strip() for row in self.rows()[1:count + 1]]
+
     def cursor(self):
         return self.lua('return vim.api.nvim_win_get_cursor(0)')
 
@@ -407,6 +411,68 @@ class MarkdownLayout(TmuxCase):
         self.ex('MarkdownDetailsToggle')
         self.press('G')
         self.assertEqual('▼ NotesHIDDEN VISIBLE', self.line_of('Notes'))
+
+    def test_text_after_multiline_details_stays_visible(self):
+        self.show('<details>\n<summary>S</summary>\nbody\n</details> TRAIL\n\nEND\n', 120, 14, 'G')
+        self.assertEqual(['▶ S', 'TRAIL', '', 'END'], self.top(4))
+        self.press('gg', 'j')
+        self.assertEqual([4, 0], self.cursor())
+        self.press('k')
+        self.assertEqual([1, 0], self.cursor())
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertIn('body', self.screen())
+        self.assertEqual('TRAIL', self.line_of('TRAIL'))
+        self.press('4G')
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual(['▶ S', 'TRAIL', '', 'END'], self.top(4))
+
+    def test_multiline_details_without_text_after_fold_to_one_row(self):
+        self.show('<details>\n<summary>S</summary>\nbody\n</details>  \n\nEND\n', 120, 14, 'G')
+        self.assertEqual(['▶ S', '', 'END'], self.top(3))
+
+    def test_body_before_the_closing_tag_stays_hidden(self):
+        for body in ('body', '- item', '- [ ] item', '### head', '1. item', '> quote', '[l](u) `c` <u>x</u><br>y',
+                     '<details><summary>I</summary>x</details>'):
+            with self.subTest(body):
+                self.show('<details>\n<summary>S</summary>\n\ntext\n\n' + body
+                          + '</details> TRAIL\n\nEND\n', 120, 14, 'G')
+                self.assertEqual(['▶ S', 'TRAIL', '', 'END'], self.top(4))
+
+    def test_nested_details_keep_their_own_text_after(self):
+        self.show('<details>\n<summary>Outer</summary>\n<details>\n<summary>Inner</summary>\nbody\n'
+                  '</details> ONE</details> TWO\n\nEND\n', 120, 14, 'G')
+        self.assertEqual(['▶ Outer', 'TWO', '', 'END'], self.top(4))
+        self.press('6G')
+        self.ex('MarkdownDetailsToggle')
+        self.press('G')
+        self.assertEqual(['▼', 'Outer', '▶ Inner', 'ONE TWO', '', 'END'],
+                         self.top(6))
+
+    def test_details_closed_right_after_opening_hide_the_body(self):
+        self.show(SMALL_DETAILS, 50, 16, '3G', 'z', 'o', 'z', 'c')
+        self.assertNotIn('beta', self.screen())
+
+    def test_text_after_details_keeps_its_quote_and_indent(self):
+        self.show('> <details>\n> <summary>Q</summary>\n> body\n> </details> QUOTED\n\n'
+                  '- <details>\n  <summary>L</summary>\n  body\n  </details> LISTED\n\nEND\n', 120, 16, 'G')
+        self.assertEqual('▎  QUOTED', self.rows()[2][6:].rstrip())
+        self.assertEqual('   LISTED', self.rows()[5][6:].rstrip())
+        self.assertNotIn('body', self.screen())
+
+    def test_moving_and_toggling_on_the_row_after_details(self):
+        self.show('top\n\n<details>\n<summary>S</summary>\nbody\nmore</details> TRAIL\n\nEND\n', 120, 14, 'gg')
+        for key, line in (('2j', 3), ('j', 6), ('j', 7), ('3k', 2), ('}', 7), ('{', 2)):
+            self.press(*key)
+            self.assertEqual(line, self.cursor()[0], key)
+        self.press('6G')
+        self.assertIn('more</details> TRAIL', self.screen())
+        self.assertNotIn('body', self.screen())
+        self.press('z', 'o')
+        self.assertIn('body', self.screen())
+        self.press('6G', 'z', 'c', 'G')
+        self.assertEqual(['top', '', '▶ S', 'TRAIL', '', 'END'], self.top(6))
 
     def test_read_mode_opens_the_details_in_view(self):
         self.show('a\nb\nc\n\n<details>\n<summary>S</summary>\nbeta\n</details>\n\nend\n', 50, 14, ' r')

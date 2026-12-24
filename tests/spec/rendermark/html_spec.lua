@@ -195,6 +195,25 @@ describe('rendermark HTML', function()
         assert.same({ 0, 9, 23, 37 }, hidden)
     end)
 
+    it('keeps the closing row of a collapsed block only for text after it', function()
+        local function hidden(lines)
+            render(vim.list_extend(lines, { '', 'tail' }))
+            local rows = {}
+            for row = 0, #lines - 3 do rows[#rows + 1] = html.is_hidden(0, row) end
+            return rows
+        end
+        assert.same({ false, true, false }, hidden({ '<details>', 'body', 'more</details> after' }))
+        assert.is_true(html.is_concealed(0, 2, 13))
+        assert.is_false(html.is_concealed(0, 2, 14))
+        assert.same({ false, true, true }, hidden({ '<details>', 'body', '</details> \t' }))
+        assert.same({ false, false }, hidden({ '<details>', '</details> after' }))
+        -- An inner block whose row holds only the closing tag of the outer one.
+        assert.same({ false, false, true }, hidden({ '<details open>', '<details>', '</details></details>' }))
+        -- A collapsed outer block hides the text after the inner one.
+        assert.same({ false, true, true, true },
+            hidden({ '<details>', '<details>', '</details> inner', '</details>' }))
+    end)
+
     it('keeps the state of blocks that open on one row after an edit above', function()
         render({ '<details><summary>Outer</summary><details><summary>Inner</summary>', 'body', '</details>',
             '</details>', '', 'tail' }, 1)

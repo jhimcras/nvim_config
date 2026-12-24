@@ -144,7 +144,7 @@ end
 local clip_first, clip_last = 0, math.huge
 
 local function mark(buf, row, col, opts)
-    if row < clip_first or row >= clip_last or html.is_hidden(buf, row) then return end
+    if row < clip_first or row >= clip_last or html.is_concealed(buf, row, col) then return end
     pcall(vim.api.nvim_buf_set_extmark, buf, ns, row, col, opts)
 end
 
